@@ -166,17 +166,25 @@ pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
     let cap = 400_000;
     let mut write = 0;
     let mut old: Vec<Arc<Net>> = vec![];
+    let mut past: Vec<(f32, Arc<Net>)> = vec![];
     let begin = Instant::now();
     let mut report = 0.0;
     let mut iter = 0;
-    println!("{:>6} {:>9} {:>7} {:>6} {:>6} {:>6} {:>6}  vs bot (fair {:.0}%)", "min", "games", "games/s", "loss", "rolls", "deals", "draw%", 100.0 / r.players as f32);
+    println!("{:>6} {:>9} {:>7} {:>6} {:>6} {:>6} {:>6}  (fair {:.0}%)", "min", "games", "games/s", "loss", "rolls", "deals", "draw%", 100.0 / r.players as f32);
     loop {
         let t = begin.elapsed().as_secs_f32() / 60.0;
         let done = (t / o.minutes).min(1.0);
         if t >= report || done >= 1.0 {
-            let (p, e) = duel(r, &Brain::Net(Arc::new(net.clone())), &Brain::Bot, 600, o.threads, 99);
-            print!("{t:>6.1} {:>9}", net.games);
-            println!("  vs bot {:.1}% +-{:.1}", p * 100.0, e * 100.0);
+            let now = Arc::new(net.clone());
+            let brain = Brain::Net(now.clone());
+            let (p, e) = duel(r, &brain, &Brain::Bot, 500, o.threads, 99);
+            print!("{t:>6.1} {:>9}  vs bot {:.1}% +-{:.1}", net.games, p * 100.0, e * 100.0);
+            if let Some((then, n)) = past.iter().rev().find(|x| x.0 <= t / 2.0) {
+                let (p, e) = duel(r, &brain, &Brain::Net(Arc::clone(n)), 1000, o.threads, 99);
+                print!("  vs itself at {then:.1} min {:.1}% +-{:.1}", p * 100.0, e * 100.0);
+            }
+            println!();
+            past.push((t, now));
             net.save(&o.out).unwrap();
             report = if t < 1.0 { t + 0.25 } else { t + (o.minutes / 15.0).max(1.0) };
         }

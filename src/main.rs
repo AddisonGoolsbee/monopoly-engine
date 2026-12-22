@@ -47,7 +47,7 @@ enum Cmd {
         from: Option<String>,
         #[arg(long, default_value_t = 10.0)]
         minutes: f32,
-        #[arg(long, default_value_t = 256)]
+        #[arg(long, default_value_t = 512)]
         games: usize,
         #[arg(long, default_value_t = 0.001)]
         lr: f32,

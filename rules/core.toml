@@ -18,7 +18,7 @@ jail_fine = 50
 jail_turns = 3
 houses = 32
 hotels = 12
-max_rolls = 1200
+max_rolls = 600
 
 [trade]
 # no free passes: only these can change hands. Accepted offers are binding.
