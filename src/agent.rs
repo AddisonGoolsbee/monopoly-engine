@@ -1,4 +1,4 @@
-use crate::features::extract;
+use crate::features::{Features, extract};
 use crate::net::{HOLD, Net, OPEN, STYLES};
 use crate::options::{Act, Opt};
 use crate::rng::Rng;
@@ -35,6 +35,11 @@ pub struct Agent {
     seen: u16,
 }
 
+thread_local! {
+    static SCRATCH: std::cell::RefCell<Features> = std::cell::RefCell::default();
+}
+
+/// Win odds for every seat, with any debt settled first.
 pub fn value(net: &Net, r: &Rules, s: &State) -> [f32; MAXP] {
     let settled;
     let s = if s.debt.amount > 0 {
@@ -48,7 +53,10 @@ pub fn value(net: &Net, r: &Rules, s: &State) -> [f32; MAXP] {
     if s.over() {
         return outcome(s);
     }
-    net.forward(&extract(r, s)).p
+    SCRATCH.with_borrow_mut(|f| {
+        extract(r, s, f);
+        net.predict(f)
+    })
 }
 
 pub fn outcome(s: &State) -> [f32; MAXP] {
@@ -123,7 +131,7 @@ impl Agent {
             Brain::Random => None,
             Brain::Bot => bot_propose(r, s, me),
             Brain::Net(net) => {
-                if self.seen == s.deeds_version && s.debt.amount == 0 && self.rng.unit() > 0.15 {
+                if self.seen == s.deeds_version && s.debt.amount == 0 && self.rng.unit() > 0.05 {
                     return None;
                 }
                 self.seen = s.deeds_version;
@@ -218,7 +226,7 @@ impl Agent {
             pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
             top.extend(give.iter().map(|&(j, g)| (j, Deal { give: g, ..base })));
             top.extend(take.iter().map(|&(j, t)| (j, Deal { take: t, ..base })));
-            for &(_, give, take) in pairs.iter().take(14) {
+            for &(_, give, take) in pairs.iter().take(10) {
                 let d = Deal { give, take, ..base };
                 top.push((joint(&d), d));
             }

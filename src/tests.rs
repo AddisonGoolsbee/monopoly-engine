@@ -1,5 +1,5 @@
 use crate::agent::{Agent, Brain, outcome};
-use crate::features::extract;
+use crate::features::{Features, extract};
 use crate::game::Game;
 use crate::net::{Net, PARAMS};
 use crate::options::{self, Act};
@@ -211,7 +211,10 @@ fn gradients_match_finite_differences() {
     s.pos = [3, 18, 30, 7, 0, 0];
     s.alive[3] = false;
     let mut net = Net::new(3);
-    let f = extract(&r, &s);
+    let mut f = Features::default();
+    extract(&r, &s, &mut f);
+    let (a, b) = (net.predict(&f), net.forward(&f).p);
+    assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5));
     let y = [0.2, 0.5, 0.3, 0.0, 0.0, 0.0];
     let mut g = vec![0.0; PARAMS];
     net.backward(&f, &y, &mut g);

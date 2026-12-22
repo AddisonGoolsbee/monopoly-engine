@@ -1,5 +1,5 @@
 use crate::agent::{Agent, Brain, outcome, value};
-use crate::features::extract;
+use crate::features::{Features, extract};
 use crate::game::Game;
 use crate::net::{Adam, Net, PARAMS};
 use crate::rng::Rng;
@@ -103,7 +103,12 @@ fn learn(r: &Rules, net: &mut Net, adam: &mut Adam, batch: &[&Sample], threads: 
             .map(|c| {
                 s.spawn(move || {
                     let mut g = vec![0.0; PARAMS];
-                    let loss: f32 = c.iter().map(|x| w.backward(&extract(r, &x.s), &x.y, &mut g)).sum();
+                    let mut f = Features::default();
+                    let mut loss = 0.0;
+                    for x in c {
+                        extract(r, &x.s, &mut f);
+                        loss += w.backward(&f, &x.y, &mut g);
+                    }
                     (g, loss)
                 })
             })

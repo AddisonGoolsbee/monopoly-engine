@@ -35,8 +35,27 @@ pub struct Cache {
 
 fn axpy(y: &mut [f32], a: f32, x: &[f32]) {
     for (y, x) in y.iter_mut().zip(x) {
-        *y += a * x;
+        *y = x.mul_add(a, *y);
     }
+}
+
+/// `axpy` with the length known up front, which the compiler unrolls.
+#[inline(always)]
+fn add<const N: usize>(y: &mut [f32; N], a: f32, x: &[f32]) {
+    let x: &[f32; N] = x[..N].try_into().unwrap();
+    for k in 0..N {
+        y[k] = x[k].mul_add(a, y[k]);
+    }
+}
+
+fn softmax(mut z: [f32; MAXP]) -> [f32; MAXP] {
+    let top = z.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
+    let mut total = 0.0;
+    for x in &mut z {
+        *x = if *x == f32::NEG_INFINITY { 0.0 } else { (*x - top).exp() };
+        total += *x;
+    }
+    z.map(|x| x / total)
 }
 
 impl Net {
@@ -59,12 +78,43 @@ impl Net {
         let mut h = [0.0; H1];
         for k in 0..a.n {
             let i = a.at[k] as usize * H1;
-            axpy(&mut h, a.val[k], &self.w[i..i + H1]);
+            add(&mut h, a.val[k], &self.w[i..]);
         }
         for x in &mut h {
             *x = x.max(0.0);
         }
         h
+    }
+
+    /// Same answer as `forward`, without keeping what backprop needs.
+    pub fn predict(&self, f: &Features) -> [f32; MAXP] {
+        let mut own = [[0.0f32; H2]; MAXP];
+        let mut rest = [[0.0f32; H2]; MAXP];
+        let mut all = [0.0f32; H2];
+        for i in 0..MAXP {
+            if !f.alive[i] {
+                continue;
+            }
+            let h = self.first(&f.of[i]);
+            for (k, &x) in h.iter().enumerate() {
+                if x != 0.0 {
+                    add(&mut own[i], x, &self.w[W2 + k * H2..]);
+                    add(&mut rest[i], x, &self.w[W2 + (H1 + k) * H2..]);
+                }
+            }
+            for k in 0..H2 {
+                all[k] += rest[i][k];
+            }
+        }
+        let mut z = [f32::NEG_INFINITY; MAXP];
+        for i in 0..MAXP {
+            if f.alive[i] {
+                z[i] = (0..H2)
+                    .map(|k| (self.w[B2 + k] + own[i][k] + all[k] - rest[i][k]).max(0.0) * self.w[W3 + k])
+                    .sum();
+            }
+        }
+        softmax(z)
     }
 
     pub fn forward(&self, f: &Features) -> Cache {
@@ -101,11 +151,7 @@ impl Net {
             c.h2[i] = h;
             z[i] = out;
         }
-        let top = z.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
-        let total: f32 = z.iter().map(|x| (x - top).exp()).sum();
-        for i in 0..MAXP {
-            c.p[i] = (z[i] - top).exp() / total;
-        }
+        c.p = softmax(z);
         c
     }
 

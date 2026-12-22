@@ -95,8 +95,16 @@ impl State {
     }
 
     pub fn rent(&self, r: &Rules, sp: usize, dice: i32) -> i32 {
+        match self.owner[sp] {
+            NONE => 0,
+            o => self.rent_with(r, sp, dice, self.in_group(r, o as usize, r.board[sp].group)),
+        }
+    }
+
+    /// Rent when the owner is known to hold `held` of the group.
+    pub fn rent_with(&self, r: &Rules, sp: usize, dice: i32, held: usize) -> i32 {
         let o = self.owner[sp];
-        if o == NONE || self.mort[sp] {
+        if self.mort[sp] {
             return 0;
         }
         let s = &r.board[sp];
@@ -107,10 +115,10 @@ impl State {
         match s.kind {
             Kind::Street => {
                 let l = self.level[sp] as usize;
-                if l == 0 && self.has_set(r, o, s.group) { 2 * s.rent[0] } else { s.rent[l] }
+                if l == 0 && held == r.groups[s.group].len() { 2 * s.rent[0] } else { s.rent[l] }
             }
-            Kind::Rail => s.rent[self.in_group(r, o, s.group) - 1],
-            Kind::Utility => s.rent[self.in_group(r, o, s.group) - 1] * dice * r.utility_multiplier,
+            Kind::Rail => s.rent[held - 1],
+            Kind::Utility => s.rent[held - 1] * dice * r.utility_multiplier,
             _ => 0,
         }
     }

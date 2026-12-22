@@ -37,6 +37,12 @@ pub struct Features {
     pub of: [Active; MAXP],
 }
 
+impl Default for Features {
+    fn default() -> Self {
+        Features { alive: [false; MAXP], of: [Active::new(); MAXP] }
+    }
+}
+
 const TWO_DICE: [f32; 13] = {
     let mut p = [0.0; 13];
     let mut i = 2;
@@ -49,14 +55,31 @@ const TWO_DICE: [f32; 13] = {
 
 /// Only facts read off the board and the rules: no opinion on what is good.
 /// Rents and landing odds come from the rules, so they follow a rule change.
-pub fn extract(r: &Rules, s: &State) -> Features {
-    let mut f = Features { alive: s.alive, of: [Active::new(); MAXP] };
+pub fn extract(r: &Rules, s: &State, f: &mut Features) {
+    f.alive = s.alive;
+    for a in &mut f.of {
+        a.n = 0;
+    }
     let n = s.np as usize;
     let mut rent = [0i32; SPACES];
     let mut income = [0f32; MAXP];
     let mut deeds = [0f32; MAXP];
     let mut raise = [0i32; MAXP];
     let mut worth = [0i32; MAXP];
+    let mut held = [[0u8; GROUPS]; MAXP];
+    let mut free = [0u8; GROUPS];
+    let mut left = 0.0;
+    for (sp, b) in r.board.iter().enumerate() {
+        if b.ownable() {
+            match s.owner[sp] {
+                NONE => {
+                    free[b.group] += 1;
+                    left += 1.0;
+                }
+                o => held[o as usize][b.group] += 1,
+            }
+        }
+    }
     for (sp, x) in rent.iter_mut().enumerate() {
         let o = s.owner[sp];
         if o == NONE {
@@ -64,7 +87,7 @@ pub fn extract(r: &Rules, s: &State) -> Features {
         }
         let o = o as usize;
         let b = &r.board[sp];
-        *x = s.rent(r, sp, 7);
+        *x = s.rent_with(r, sp, 7, held[o][b.group] as usize);
         income[o] += *x as f32 * r.landing[sp];
         deeds[o] += 1.0;
         raise[o] += s.level[sp] as i32 * b.house / 2 + if s.mort[sp] { 0 } else { b.mortgage };
@@ -74,7 +97,6 @@ pub fn extract(r: &Rules, s: &State) -> Features {
         worth[p] += s.cash[p];
     }
     let alive = s.players().count() as f32;
-    let left = r.board.iter().enumerate().filter(|(i, b)| b.ownable() && s.owner[*i] == NONE).count() as f32;
     let mut owed = [[0f32; MAXP]; MAXP];
     for p in s.players() {
         let (mut exp, mut worst, mut short, mut bust) = (0.0, 0, 0.0, 0.0);
@@ -126,22 +148,14 @@ pub fn extract(r: &Rules, s: &State) -> Features {
         a.push(21, s.pot as f32 / 500.0);
         a.push(22 + ((p + n - s.next as usize) % n).min(4), 1.0);
         a.push(POS + s.pos[p] as usize, 1.0);
-        for sp in s.owned(p) {
-            a.push(if s.mort[sp] { MORT } else { OWN } + sp, 1.0);
-            for l in 0..s.level[sp] as usize {
-                a.push(LEVEL + sp * 5 + l, 1.0);
-            }
-        }
         for g in 0..r.groups.len() {
-            let set = &r.groups[g];
-            let mine = s.in_group(r, p, g);
-            let free = set.iter().filter(|&&i| s.owner[i] == NONE).count();
+            let mine = held[p][g] as usize;
             let at = GROUP + g * PER_GROUP;
             if mine > 0 {
                 a.push(at + mine.min(4) - 1, 1.0);
-                if mine == set.len() {
+                if mine == r.groups[g].len() {
                     a.push(at + 4, 1.0);
-                } else if free == 0 {
+                } else if free[g] == 0 {
                     a.push(at + 5, 1.0);
                 } else {
                     a.push(at + 6, 1.0);
@@ -149,9 +163,18 @@ pub fn extract(r: &Rules, s: &State) -> Features {
             }
         }
     }
+    for sp in 0..SPACES {
+        if s.owner[sp] == NONE {
+            continue;
+        }
+        let a = &mut f.of[s.owner[sp] as usize];
+        a.push(if s.mort[sp] { MORT } else { OWN } + sp, 1.0);
+        for l in 0..s.level[sp] as usize {
+            a.push(LEVEL + sp * 5 + l, 1.0);
+        }
+    }
     for p in s.players() {
         let due: f32 = s.players().map(|q| owed[q][p]).sum();
         f.of[p].push(27, due / 150.0);
     }
-    f
 }
