@@ -10,6 +10,8 @@ use std::sync::Arc;
 pub const ROUNDS: usize = 4;
 /// Smallest gain in win odds worth shaking hands over.
 const EDGE: f32 = 0.004;
+/// Smallest gain worth acting on. Below this it's net noise.
+const NUDGE: f32 = 0.002;
 
 pub enum Reply {
     Accept,
@@ -33,6 +35,7 @@ pub struct Agent {
     pub explore: f32,
     rng: Rng,
     seen: u16,
+    said: Option<Deal>,
 }
 
 thread_local! {
@@ -85,7 +88,7 @@ impl Agent {
                 }
             }
         }
-        Agent { brain, me, style, explore, rng, seen: u16::MAX }
+        Agent { brain, me, style, explore, rng, seen: u16::MAX, said: None }
     }
 
     /// `must` marks a forced choice, where option 0 is not "do nothing".
@@ -113,8 +116,8 @@ impl Agent {
                     if self.explore > 0.0 {
                         v += self.rng.normal() * self.explore;
                     }
-                    if i == 0 && !must {
-                        v += 1e-4;
+                    if o.act == Act::Hold {
+                        v += NUDGE;
                     }
                     if v > best.1 {
                         best = (i, v);
@@ -140,7 +143,8 @@ impl Agent {
                 }
                 let others: Vec<usize> = s.players().filter(|&q| q != me).collect();
                 let share = OPEN[self.style / STYLES];
-                self.search(&net, r, s, &others, share)
+                self.said = self.search(&net, r, s, &others, share);
+                self.said
             }
         }
     }
@@ -179,7 +183,13 @@ impl Agent {
                 } else {
                     same
                 };
-                counter.map_or(Reply::Reject, Reply::Counter)
+                match counter {
+                    Some(d) if self.said != Some(d) => {
+                        self.said = Some(d);
+                        Reply::Counter(d)
+                    }
+                    _ => Reply::Reject,
+                }
             }
         }
     }
