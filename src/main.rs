@@ -3,6 +3,7 @@ mod features;
 mod game;
 mod net;
 mod options;
+mod report;
 mod rng;
 mod rules;
 mod state;
@@ -59,6 +60,14 @@ enum Cmd {
         #[arg(long, default_value_t = 2000)]
         games: usize,
     },
+    /// How the players behave under these rules
+    Report {
+        model: String,
+        #[arg(long, default_value_t = 2000)]
+        games: usize,
+    },
+    /// Print one game move by move
+    Watch { model: String },
     /// Games per second
     Bench {
         who: String,
@@ -94,6 +103,8 @@ fn run(c: Cli) -> Result<(), String> {
             let (p, e) = train::duel(&r, &brain(&a)?, &brain(&b)?, games, c.threads, c.seed);
             println!("{a} wins {:.1}% +-{:.1} (fair {:.1}%)", p * 100.0, e * 100.0, 100.0 / r.players as f32);
         }
+        Cmd::Report { model, games } => report::report(&r, &Arc::new(Net::load(&model)?), games, c.threads, c.seed),
+        Cmd::Watch { model } => report::watch(&r, &Arc::new(Net::load(&model)?), c.seed),
         Cmd::Bench { who, games } => {
             let b = brain(&who)?;
             let t = std::time::Instant::now();

@@ -1,5 +1,4 @@
-use crate::agent::{Agent, ROUNDS, Reply, value};
-use crate::net::Net;
+use crate::agent::{Agent, ROUNDS, Reply};
 use crate::options::{self, Act, Opt};
 use crate::rng::Rng;
 use crate::rules::{Card, Kind, Rules, SPACES};
@@ -403,10 +402,5 @@ impl<'a> Game<'a> {
                 .sum();
             self.charge(p, due, pot);
         }
-    }
-
-    /// Win odds from the net's view, for logs.
-    pub fn odds(net: &Net, r: &Rules, s: &State) -> Vec<u32> {
-        value(net, r, s)[..s.np as usize].iter().map(|v| (v * 100.0).round() as u32).collect()
     }
 }

@@ -4,7 +4,7 @@ use crate::game::Game;
 use crate::net::{Adam, Net, PARAMS};
 use crate::rng::Rng;
 use crate::rules::Rules;
-use crate::state::{MAXP, NONE, State};
+use crate::state::{DRAW, MAXP, State};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -91,7 +91,7 @@ fn self_play(r: &Rules, net: &Arc<Net>, old: &[Arc<Net>], o: &Opts, explore: f32
         .filter(|a| guest.as_ref().is_none_or(|x| x.0 != a.me))
         .map(|a| (a.style, last[a.me]))
         .collect();
-    Played { samples, seats, rolls: g.s.rolls, deals: g.tally.deals, draw: g.s.winner == crate::state::DRAW }
+    Played { samples, seats, rolls: g.s.rolls, deals: g.tally.deals, draw: g.s.winner == DRAW }
 }
 
 fn learn(r: &Rules, net: &mut Net, adam: &mut Adam, batch: &[&Sample], threads: usize, lr: f32) -> f32 {
@@ -232,9 +232,4 @@ fn learn_styles<'a>(net: &mut Net, players: usize, seats: impl Iterator<Item = &
     }
     let total: f32 = net.styles.iter().sum();
     net.styles.iter_mut().for_each(|w| *w /= total);
-}
-
-#[allow(dead_code)]
-pub fn winner(s: &State) -> Option<usize> {
-    (s.winner != NONE && (s.winner as usize) < MAXP).then_some(s.winner as usize)
 }
