@@ -1,0 +1,15 @@
+# go = space index, money = from/to bank, each = from/to every other player
+chance = [
+  { go = 0 }, { go = 5 }, { go = 11 }, { go = 24 }, { go = 39 },
+  { nearest = "rail", rent = 2 }, { nearest = "rail", rent = 2 }, { nearest = "utility", rent = 10 },
+  { back = 3 }, { jail = true }, { jail_free = true },
+  { money = 50 }, { money = 150 }, { money = -15 }, { each = -50 },
+  { per_house = 25, per_hotel = 100 },
+]
+chest = [
+  { go = 0 }, { jail = true }, { jail_free = true },
+  { money = 200 }, { money = 100 }, { money = 100 }, { money = 100 }, { money = 50 },
+  { money = 25 }, { money = 20 }, { money = 10 }, { each = 10 },
+  { money = -50 }, { money = -50 }, { money = -100 },
+  { per_house = 40, per_hotel = 115 },
+]

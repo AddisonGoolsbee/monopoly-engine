@@ -1,0 +1,25 @@
+# Standard rules. Used to check the agents against known Monopoly strategy.
+players = 4
+start_cash = 1500
+go_salary = 200
+land_on_go = 200
+free_parking_pot = false
+auction = true
+utility_multiplier = 1
+price_multiplier = 1.0
+money_victory = 0
+end_on_first_bankruptcy = false
+actions_before_roll = false
+buy_mortgaged_on_landing = false
+rent_while_in_jail = true
+jail_fine = 50
+jail_turns = 3
+houses = 32
+hotels = 12
+max_rolls = 1200
+
+[trade]
+# "rent_pass" (immunity) is not a legal trade item, so listing it is an error.
+allow = ["property", "cash", "jail_card"]
+anyone_can_offer = true
+offers_per_turn = 2

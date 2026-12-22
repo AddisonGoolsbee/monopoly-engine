@@ -1,0 +1,28 @@
+# Remix Monopoly 2.5, core gamewide rules only.
+# Left out on purpose: jail rules, railroad travel, advanced rules, roles.
+players = 4
+start_cash = 1500
+go_salary = 200
+land_on_go = 400
+free_parking_pot = true
+auction = false
+utility_multiplier = 2
+price_multiplier = 1.0
+money_victory = 4000
+end_on_first_bankruptcy = true
+# build, sell, mortgage and unmortgage only before you roll. Doubles reset it.
+actions_before_roll = true
+# land on a mortgaged property, pay the buyback to the bank, it's yours
+buy_mortgaged_on_landing = true
+rent_while_in_jail = true
+jail_fine = 50
+jail_turns = 3
+houses = 32
+hotels = 12
+max_rolls = 1200
+
+[trade]
+# no free passes: only these can change hands. Accepted offers are binding.
+allow = ["property", "cash", "jail_card"]
+anyone_can_offer = true
+offers_per_turn = 2

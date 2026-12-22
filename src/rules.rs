@@ -1,0 +1,281 @@
+use crate::rng::Rng;
+use serde::Deserialize;
+use std::path::Path;
+
+pub const SPACES: usize = 40;
+pub const GROUPS: usize = 10;
+
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct RuleFile {
+    players: usize,
+    start_cash: i32,
+    go_salary: i32,
+    land_on_go: i32,
+    free_parking_pot: bool,
+    auction: bool,
+    utility_multiplier: i32,
+    price_multiplier: f32,
+    money_victory: i32,
+    end_on_first_bankruptcy: bool,
+    actions_before_roll: bool,
+    buy_mortgaged_on_landing: bool,
+    rent_while_in_jail: bool,
+    jail_fine: i32,
+    jail_turns: u8,
+    houses: i8,
+    hotels: i8,
+    max_rolls: u32,
+    trade: TradeRules,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct TradeRules {
+    pub allow: Vec<TradeItem>,
+    pub anyone_can_offer: bool,
+    pub offers_per_turn: u32,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum TradeItem {
+    Property,
+    Cash,
+    JailCard,
+}
+
+#[derive(Deserialize)]
+struct BoardFile {
+    space: Vec<SpaceFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpaceFile {
+    name: String,
+    kind: Kind,
+    group: Option<String>,
+    #[serde(default)]
+    price: i32,
+    #[serde(default)]
+    house: i32,
+    #[serde(default)]
+    rent: Vec<i32>,
+    #[serde(default)]
+    amount: i32,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Go,
+    Street,
+    Rail,
+    Utility,
+    Chest,
+    Chance,
+    Tax,
+    Jail,
+    Parking,
+    GoToJail,
+}
+
+#[derive(Deserialize)]
+struct CardFile {
+    chance: Vec<Card>,
+    chest: Vec<Card>,
+}
+
+#[derive(Deserialize, Clone, Copy, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Card {
+    pub go: Option<u8>,
+    pub nearest: Option<Kind>,
+    pub rent: i32,
+    pub back: u8,
+    pub jail: bool,
+    pub jail_free: bool,
+    pub money: i32,
+    pub each: i32,
+    pub per_house: i32,
+    pub per_hotel: i32,
+}
+
+#[derive(Clone)]
+pub struct Space {
+    pub name: String,
+    pub kind: Kind,
+    pub group: usize,
+    pub price: i32,
+    pub mortgage: i32,
+    pub house: i32,
+    pub rent: [i32; 6],
+    pub tax: i32,
+}
+
+impl Space {
+    pub fn ownable(&self) -> bool {
+        matches!(self.kind, Kind::Street | Kind::Rail | Kind::Utility)
+    }
+    pub fn buyback(&self) -> i32 {
+        self.mortgage + (self.mortgage + 9) / 10
+    }
+}
+
+pub struct Rules {
+    pub players: usize,
+    pub start_cash: i32,
+    pub go_salary: i32,
+    pub land_on_go: i32,
+    pub free_parking_pot: bool,
+    pub auction: bool,
+    pub utility_multiplier: i32,
+    pub money_victory: i32,
+    pub end_on_first_bankruptcy: bool,
+    pub actions_before_roll: bool,
+    pub buy_mortgaged_on_landing: bool,
+    pub rent_while_in_jail: bool,
+    pub jail_fine: i32,
+    pub jail_turns: u8,
+    pub houses: i8,
+    pub hotels: i8,
+    pub max_rolls: u32,
+    pub trade: TradeRules,
+    pub board: Vec<Space>,
+    pub group_names: Vec<String>,
+    pub groups: Vec<Vec<usize>>,
+    pub jail_space: usize,
+    pub decks: [Vec<Card>; 2],
+    /// Chance that one roll ends on each space, measured by simulation.
+    pub landing: [f32; SPACES],
+}
+
+impl Rules {
+    pub fn load(path: &str) -> Result<Self, String> {
+        let dir = Path::new(path).parent().unwrap_or(Path::new("."));
+        let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
+        let err = |p: &Path, e: toml::de::Error| format!("{}: {e}", p.display());
+        let path = Path::new(path);
+        let f: RuleFile = toml::from_str(&read(path)?).map_err(|e| err(path, e))?;
+        let bp = dir.join("board.toml");
+        let b: BoardFile = toml::from_str(&read(&bp)?).map_err(|e| err(&bp, e))?;
+        let cp = dir.join("cards.toml");
+        let c: CardFile = toml::from_str(&read(&cp)?).map_err(|e| err(&cp, e))?;
+        if b.space.len() != SPACES {
+            return Err(format!("board needs {SPACES} spaces, has {}", b.space.len()));
+        }
+        if !(2..=crate::state::MAXP).contains(&f.players) {
+            return Err(format!("players must be 2 to {}", crate::state::MAXP));
+        }
+        for deck in [&c.chance, &c.chest] {
+            if deck.iter().filter(|c| c.jail_free).count() > 1 {
+                return Err("one jail_free card per deck at most".into());
+            }
+        }
+        let mut group_names: Vec<String> = vec![];
+        let mut groups: Vec<Vec<usize>> = vec![];
+        let mut board = vec![];
+        for (i, s) in b.space.into_iter().enumerate() {
+            let mut group = usize::MAX;
+            if let Some(name) = s.group {
+                group = group_names.iter().position(|g| *g == name).unwrap_or_else(|| {
+                    group_names.push(name);
+                    groups.push(vec![]);
+                    groups.len() - 1
+                });
+                groups[group].push(i);
+            }
+            let mut rent = [0; 6];
+            for (to, from) in rent.iter_mut().zip(&s.rent) {
+                *to = *from;
+            }
+            board.push(Space {
+                name: s.name,
+                kind: s.kind,
+                group,
+                price: (s.price as f32 * f.price_multiplier).round() as i32,
+                mortgage: s.price / 2,
+                house: s.house,
+                rent,
+                tax: s.amount,
+            });
+        }
+        if groups.len() > GROUPS {
+            return Err(format!("at most {GROUPS} groups"));
+        }
+        let jail_space = board.iter().position(|s| s.kind == Kind::Jail).ok_or("board has no jail")?;
+        let mut r = Rules {
+            players: f.players,
+            start_cash: f.start_cash,
+            go_salary: f.go_salary,
+            land_on_go: f.land_on_go,
+            free_parking_pot: f.free_parking_pot,
+            auction: f.auction,
+            utility_multiplier: f.utility_multiplier,
+            money_victory: f.money_victory,
+            end_on_first_bankruptcy: f.end_on_first_bankruptcy,
+            actions_before_roll: f.actions_before_roll,
+            buy_mortgaged_on_landing: f.buy_mortgaged_on_landing,
+            rent_while_in_jail: f.rent_while_in_jail,
+            jail_fine: f.jail_fine,
+            jail_turns: f.jail_turns,
+            houses: f.houses,
+            hotels: f.hotels,
+            max_rolls: f.max_rolls,
+            trade: f.trade,
+            board,
+            group_names,
+            groups,
+            jail_space,
+            decks: [c.chance, c.chest],
+            landing: [0.0; SPACES],
+        };
+        r.landing = r.measure_landing();
+        Ok(r)
+    }
+
+    pub fn allows(&self, item: TradeItem) -> bool {
+        self.trade.allow.contains(&item)
+    }
+
+    pub fn nearest(&self, from: usize, kind: Kind) -> usize {
+        (1..=SPACES).map(|d| (from + d) % SPACES).find(|&i| self.board[i].kind == kind).unwrap_or(from)
+    }
+
+    fn measure_landing(&self) -> [f32; SPACES] {
+        let mut rng = Rng::new(7);
+        let mut hits = [0u32; SPACES];
+        let rolls = 400_000;
+        let mut pos = 0;
+        for _ in 0..rolls {
+            pos = (pos + rng.die() + rng.die()) % SPACES;
+            hits[pos] += 1;
+            let deck = match self.board[pos].kind {
+                Kind::Chance => 0,
+                Kind::Chest => 1,
+                Kind::GoToJail => {
+                    pos = self.jail_space;
+                    continue;
+                }
+                _ => continue,
+            };
+            let c = self.decks[deck][rng.below(self.decks[deck].len())];
+            let to = if let Some(g) = c.go {
+                g as usize
+            } else if let Some(k) = c.nearest {
+                self.nearest(pos, k)
+            } else if c.back > 0 {
+                (pos + SPACES - c.back as usize) % SPACES
+            } else if c.jail {
+                pos = self.jail_space;
+                continue;
+            } else {
+                continue;
+            };
+            pos = to;
+            hits[pos] += 1;
+        }
+        std::array::from_fn(|i| hits[i] as f32 / rolls as f32)
+    }
+}

@@ -1,0 +1,223 @@
+use crate::features::{Active, Features, INPUTS};
+use crate::rng::Rng;
+use crate::state::MAXP;
+use std::io::{Read, Write};
+
+pub const H1: usize = 64;
+pub const H2: usize = 32;
+const W1: usize = 0;
+const W2: usize = INPUTS * H1;
+const B2: usize = W2 + 2 * H1 * H2;
+const W3: usize = B2 + H2;
+pub const PARAMS: usize = W3 + H2;
+
+pub const STYLES: usize = 5;
+/// Share of a deal's joint gain a player opens with, and the least it settles for.
+pub const OPEN: [f32; STYLES] = [0.5, 0.6, 0.7, 0.8, 0.9];
+pub const HOLD: [f32; STYLES] = [0.05, 0.2, 0.35, 0.5, 0.65];
+
+/// Win odds for every player. One shared tower per player, which also sees the
+/// sum of the other players, then a softmax across the table.
+#[derive(Clone)]
+pub struct Net {
+    pub w: Vec<f32>,
+    /// How often each haggling style is played, shaped by who wins with it.
+    pub styles: [f32; STYLES * STYLES],
+    pub games: u64,
+}
+
+pub struct Cache {
+    h1: [[f32; H1]; MAXP],
+    ctx: [[f32; 2 * H1]; MAXP],
+    h2: [[f32; H2]; MAXP],
+    pub p: [f32; MAXP],
+}
+
+fn axpy(y: &mut [f32], a: f32, x: &[f32]) {
+    for (y, x) in y.iter_mut().zip(x) {
+        *y += a * x;
+    }
+}
+
+impl Net {
+    pub fn new(seed: u64) -> Self {
+        let mut rng = Rng::new(seed);
+        let mut w = vec![0.0; PARAMS];
+        for x in &mut w[W1..W2] {
+            *x = rng.normal() * 0.08;
+        }
+        for x in &mut w[W2..B2] {
+            *x = rng.normal() * (1.0 / H1 as f32).sqrt();
+        }
+        for x in &mut w[W3..] {
+            *x = rng.normal() * 0.05;
+        }
+        Net { w, styles: [1.0 / (STYLES * STYLES) as f32; STYLES * STYLES], games: 0 }
+    }
+
+    fn first(&self, a: &Active) -> [f32; H1] {
+        let mut h = [0.0; H1];
+        for k in 0..a.n {
+            let i = a.at[k] as usize * H1;
+            axpy(&mut h, a.val[k], &self.w[i..i + H1]);
+        }
+        for x in &mut h {
+            *x = x.max(0.0);
+        }
+        h
+    }
+
+    pub fn forward(&self, f: &Features) -> Cache {
+        let mut c = Cache { h1: [[0.0; H1]; MAXP], ctx: [[0.0; 2 * H1]; MAXP], h2: [[0.0; H2]; MAXP], p: [0.0; MAXP] };
+        let mut sum = [0.0; H1];
+        for i in 0..MAXP {
+            if f.alive[i] {
+                c.h1[i] = self.first(&f.of[i]);
+                axpy(&mut sum, 1.0, &c.h1[i]);
+            }
+        }
+        let mut z = [f32::NEG_INFINITY; MAXP];
+        for i in 0..MAXP {
+            if !f.alive[i] {
+                continue;
+            }
+            for k in 0..H1 {
+                c.ctx[i][k] = c.h1[i][k];
+                c.ctx[i][H1 + k] = sum[k] - c.h1[i][k];
+            }
+            let mut h = [0.0; H2];
+            h.copy_from_slice(&self.w[B2..W3]);
+            for (k, &x) in c.ctx[i].iter().enumerate() {
+                if x != 0.0 {
+                    let at = W2 + k * H2;
+                    axpy(&mut h, x, &self.w[at..at + H2]);
+                }
+            }
+            let mut out = 0.0;
+            for (x, w) in h.iter_mut().zip(&self.w[W3..]) {
+                *x = x.max(0.0);
+                out += *x * w;
+            }
+            c.h2[i] = h;
+            z[i] = out;
+        }
+        let top = z.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
+        let total: f32 = z.iter().map(|x| (x - top).exp()).sum();
+        for i in 0..MAXP {
+            c.p[i] = (z[i] - top).exp() / total;
+        }
+        c
+    }
+
+    /// Adds the cross entropy gradient for one sample. Returns the loss.
+    pub fn backward(&self, f: &Features, target: &[f32; MAXP], grad: &mut [f32]) -> f32 {
+        let c = self.forward(f);
+        let mut loss = 0.0;
+        let mut d1 = [[0.0f32; H1]; MAXP];
+        for i in 0..MAXP {
+            if !f.alive[i] {
+                continue;
+            }
+            if target[i] > 0.0 {
+                loss -= target[i] * c.p[i].max(1e-9).ln();
+            }
+            let dz = c.p[i] - target[i];
+            axpy(&mut grad[W3..], dz, &c.h2[i]);
+            let mut d2 = [0.0; H2];
+            for k in 0..H2 {
+                if c.h2[i][k] > 0.0 {
+                    d2[k] = dz * self.w[W3 + k];
+                }
+            }
+            axpy(&mut grad[B2..W3], 1.0, &d2);
+            for k in 0..2 * H1 {
+                let at = W2 + k * H2;
+                let x = c.ctx[i][k];
+                if x != 0.0 {
+                    axpy(&mut grad[at..at + H2], x, &d2);
+                }
+                let d: f32 = d2.iter().zip(&self.w[at..at + H2]).map(|(a, b)| a * b).sum();
+                if k < H1 {
+                    d1[i][k] += d;
+                } else {
+                    for j in 0..MAXP {
+                        if j != i && f.alive[j] {
+                            d1[j][k - H1] += d;
+                        }
+                    }
+                }
+            }
+        }
+        for i in 0..MAXP {
+            if !f.alive[i] {
+                continue;
+            }
+            for k in 0..H1 {
+                if c.h1[i][k] <= 0.0 {
+                    d1[i][k] = 0.0;
+                }
+            }
+            let a = &f.of[i];
+            for k in 0..a.n {
+                let at = a.at[k] as usize * H1;
+                axpy(&mut grad[at..at + H1], a.val[k], &d1[i]);
+            }
+        }
+        loss
+    }
+
+    pub fn save(&self, path: &str) -> std::io::Result<()> {
+        if let Some(d) = std::path::Path::new(path).parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
+        for n in [PARAMS as u64, self.games] {
+            f.write_all(&n.to_le_bytes())?;
+        }
+        for x in self.styles.iter().chain(&self.w) {
+            f.write_all(&x.to_le_bytes())?;
+        }
+        f.flush()
+    }
+
+    pub fn load(path: &str) -> Result<Self, String> {
+        let mut b = vec![];
+        std::fs::File::open(path).and_then(|mut f| f.read_to_end(&mut b)).map_err(|e| format!("{path}: {e}"))?;
+        let mut net = Net::new(0);
+        let want = 16 + 4 * (net.styles.len() + PARAMS);
+        if b.len() != want || b[..8] != (PARAMS as u64).to_le_bytes() {
+            return Err(format!("{path}: made for a different net shape, retrain it"));
+        }
+        net.games = u64::from_le_bytes(b[8..16].try_into().unwrap());
+        for (x, c) in net.styles.iter_mut().chain(net.w.iter_mut()).zip(b[16..].chunks_exact(4)) {
+            *x = f32::from_le_bytes(c.try_into().unwrap());
+        }
+        Ok(net)
+    }
+}
+
+pub struct Adam {
+    m: Vec<f32>,
+    v: Vec<f32>,
+    t: i32,
+}
+
+impl Default for Adam {
+    fn default() -> Self {
+        Adam { m: vec![0.0; PARAMS], v: vec![0.0; PARAMS], t: 0 }
+    }
+}
+
+impl Adam {
+    pub fn step(&mut self, w: &mut [f32], g: &[f32], lr: f32) {
+        self.t += 1;
+        let (b1, b2) = (0.9f32, 0.999f32);
+        let c1 = 1.0 - b1.powi(self.t);
+        let c2 = 1.0 - b2.powi(self.t);
+        for i in 0..w.len() {
+            self.m[i] = b1 * self.m[i] + (1.0 - b1) * g[i];
+            self.v[i] = b2 * self.v[i] + (1.0 - b2) * g[i] * g[i];
+            w[i] -= lr * (self.m[i] / c1) / ((self.v[i] / c2).sqrt() + 1e-8);
+        }
+    }
+}
