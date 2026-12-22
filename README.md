@@ -17,11 +17,13 @@ mono --seed 7 watch models/core.bin          # read one game, trades and all
 After a rule change, start from the old model instead of from zero:
 
 ```
-cp rules/core.toml rules/test.toml          # edit it
-mono --rules rules/test.toml train --from models/core.bin --out runs/test.bin --minutes 3
+cp rules/core.toml rules/test.toml           # edit it
+mono --rules rules/test.toml train --from models/core.bin --out runs/test.bin --minutes 1 --explore 0.005
 mono --rules rules/test.toml report runs/test.bin
 mono --rules rules/test.toml duel runs/test.bin models/core.bin    # did retraining matter?
 ```
+
+One minute from the old model beats one minute from zero easily. From zero it levels off after about 4 minutes on an M1 Pro (700 games/s on all 8 cores).
 
 Training mixes 2, 3, 4 and 5 player tables, all self-play. `--tables 4` sticks to one size. Everything else takes `--players N`.
 
