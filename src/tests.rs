@@ -10,10 +10,23 @@ use crate::trade::{Deal, tradeable};
 use std::sync::Arc;
 
 fn classic() -> Rules {
-    Rules::load("rules/classic.toml").unwrap()
+    Rules { actions_before_roll: false, ..core() }
 }
-fn remix() -> Rules {
-    Rules::load("rules/remix.toml").unwrap()
+fn core() -> Rules {
+    Rules::load("rules/core.toml").unwrap()
+}
+/// Every optional switch on, so they keep working while unused.
+fn all_on() -> Rules {
+    Rules {
+        land_on_go: 400,
+        free_parking_pot: true,
+        auction: false,
+        utility_multiplier: 2,
+        money_victory: 4000,
+        end_on_first_bankruptcy: true,
+        buy_mortgaged_on_landing: true,
+        ..core()
+    }
 }
 fn give(r: &Rules, s: &mut State, p: usize, group: &str) {
     let g = r.group_names.iter().position(|n| n == group).unwrap();
@@ -43,7 +56,7 @@ fn rents() {
     }
     s.owner[12] = 3;
     assert_eq!(s.rent(&r, 12, 7), 28);
-    assert_eq!(s.rent(&remix(), 12, 7), 56);
+    assert_eq!(s.rent(&all_on(), 12, 7), 56);
     s.mort[12] = true;
     assert_eq!(s.rent(&r, 12, 7), 0);
 }
@@ -78,8 +91,8 @@ fn building_is_even_and_uses_bank_stock() {
 }
 
 #[test]
-fn remix_go_and_pot_and_cash_win() {
-    let r = remix();
+fn optional_go_and_pot_and_cash_win() {
+    let r = all_on();
     let mut s = State::new(&r, 0);
     s.cash[2] = 3999;
     s.check_win(&r);
@@ -92,8 +105,8 @@ fn remix_go_and_pot_and_cash_win() {
 }
 
 #[test]
-fn first_bankruptcy_ends_remix_with_richest_winning() {
-    let r = remix();
+fn first_bankruptcy_can_end_it_with_richest_winning() {
+    let r = all_on();
     let mut s = State::new(&r, 0);
     s.cash = [100, 500, 900, 200, 0, 0];
     give(&r, &mut s, 3, "darkblue");
@@ -117,7 +130,7 @@ fn classic_bankruptcy_hands_over_deeds_and_goes_on() {
 }
 
 #[test]
-fn remix_cannot_raise_cash_to_buy_after_the_roll() {
+fn cannot_raise_cash_to_buy_after_the_roll() {
     let mut s = State::new(&classic(), 0);
     s.cash[0] = 300;
     s.owner[1] = 0;
@@ -125,13 +138,13 @@ fn remix_cannot_raise_cash_to_buy_after_the_roll() {
     let mut v = vec![];
     options::buy(&classic(), &s, 0, 39, &mut v);
     assert_eq!(v.len(), 2);
-    options::buy(&remix(), &s, 0, 39, &mut v);
+    options::buy(&core(), &s, 0, 39, &mut v);
     assert_eq!(v.len(), 1);
 }
 
 #[test]
 fn landing_on_mortgaged_deed_lets_you_take_it() {
-    let r = remix();
+    let r = all_on();
     let mut s = State::new(&r, 0);
     s.owner[39] = 1;
     s.mort[39] = true;
@@ -143,7 +156,7 @@ fn landing_on_mortgaged_deed_lets_you_take_it() {
 
 #[test]
 fn trades_respect_bans() {
-    let r = remix();
+    let r = all_on();
     let mut s = State::new(&r, 0);
     give(&r, &mut s, 0, "brown");
     s.owner[39] = 0;
@@ -155,7 +168,7 @@ fn trades_respect_bans() {
     let t = d.apply(&r, &s).unwrap();
     assert_eq!((t.owner[39], t.owner[5], t.cash[0], t.cash[1]), (1, 0, 1600, 1400));
     assert!(Deal { cash: 1501, ..d }.apply(&r, &s).is_none());
-    let bad = std::fs::read_to_string("rules/remix.toml").unwrap().replace("\"jail_card\"", "\"rent_pass\"");
+    let bad = std::fs::read_to_string("rules/core.toml").unwrap().replace("\"jail_card\"", "\"rent_pass\"");
     let dir = std::env::temp_dir().join("monopoly-engine-test");
     std::fs::create_dir_all(&dir).unwrap();
     for f in ["board.toml", "cards.toml"] {
@@ -176,7 +189,7 @@ fn jail_exit_only_before_the_roll() {
 
 #[test]
 fn random_and_bot_games_keep_the_books() {
-    for r in [classic(), remix()] {
+    for r in [classic(), core(), all_on()] {
         for seed in 0..400 {
             let kind = if seed % 2 == 0 { Brain::Random } else { Brain::Bot };
             let agents = (0..4).map(|p| Agent::new(kind.clone(), p, 0.0, Rng::new(seed * 9 + p as u64))).collect();
@@ -236,7 +249,7 @@ fn gradients_match_finite_differences() {
 
 #[test]
 fn net_games_finish_and_replay_the_same() {
-    let r = remix();
+    let r = all_on();
     let net = Arc::new(Net::new(5));
     let play = || {
         let agents = (0..4).map(|p| Agent::new(Brain::Net(net.clone()), p, 0.0, Rng::new(p as u64))).collect();

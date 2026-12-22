@@ -10,28 +10,33 @@ The players are a small neural net that learns only from self-play. There's no s
 cargo build --release
 alias mono=target/release/monopoly-engine
 
-mono report models/remix.bin                 # what players do under rules/remix.toml
-mono --seed 7 watch models/remix.bin         # read one game, trades and all
+mono report models/core.bin                  # what players do under rules/core.toml
+mono --seed 7 watch models/core.bin          # read one game, trades and all
 ```
 
 After a rule change, start from the old model instead of from zero:
 
 ```
-cp rules/remix.toml rules/test.toml          # edit it
-mono --rules rules/test.toml train --from models/remix.bin --out runs/test.bin --minutes 3
+cp rules/core.toml rules/test.toml          # edit it
+mono --rules rules/test.toml train --from models/core.bin --out runs/test.bin --minutes 3
 mono --rules rules/test.toml report runs/test.bin
-mono --rules rules/test.toml duel runs/test.bin models/remix.bin    # did retraining matter?
+mono --rules rules/test.toml duel runs/test.bin models/core.bin    # did retraining matter?
 ```
+
+Training mixes 2, 3, 4 and 5 player tables, all self-play. `--tables 4` sticks to one size. Everything else takes `--players N`.
 
 `duel A B` puts one A at a table of B. `bot` and `random` work as names too.
 
 ### Rules
 
-- `rules/remix.toml`: Remix Monopoly 2.5, core rules. Actions only before the roll, no free passes in trades, $400 for landing on GO, free parking pot, no auctions, double utilities, $4000 cash wins, first bankruptcy ends it, mortgaged deeds can be taken by whoever lands on them.
-- `rules/classic.toml`: standard rules, for checking the players against known strategy.
-- `rules/board.toml`, `rules/cards.toml`: prices, rents, cards.
+`rules/core.toml` is normal Monopoly plus two table rules:
 
-Not in yet: remix jail rules, railroad travel, advanced rules, roles.
+- build, sell, mortgage and unmortgage only before you roll (doubles give you another go at it)
+- no free passes in trades. Only deeds, cash and jail cards change hands, and accepted offers are binding
+
+It also has switches that are off for now: free parking pot, landing on GO bonus, no auctions, double utilities, cash win, first bankruptcy ends it, taking mortgaged deeds you land on.
+
+`rules/board.toml` and `rules/cards.toml` have prices, rents and cards.
 
 ### How it works
 

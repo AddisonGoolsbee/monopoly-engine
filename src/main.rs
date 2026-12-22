@@ -23,7 +23,7 @@ use std::sync::Arc;
 #[derive(Parser)]
 #[command(about = "Monopoly rules lab: change a rules file, retrain, see how the game plays")]
 struct Cli {
-    #[arg(long, global = true, default_value = "rules/remix.toml")]
+    #[arg(long, global = true, default_value = "rules/core.toml")]
     rules: String,
     #[arg(long, global = true, default_value_t = std::thread::available_parallelism().map_or(4, |n| n.get()))]
     threads: usize,
@@ -60,7 +60,7 @@ enum Cmd {
         tables: Vec<u8>,
         #[arg(long, default_value_t = 0.4)]
         keep: f32,
-        #[arg(long, default_value_t = 4.0)]
+        #[arg(long, default_value_t = 2.0)]
         passes: f32,
     },
     /// One seat of A against a table of B. Each is a model path, "bot" or "random"
