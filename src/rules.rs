@@ -123,6 +123,7 @@ impl Space {
     }
 }
 
+#[derive(Clone)]
 pub struct Rules {
     pub players: usize,
     pub start_cash: i32,
@@ -145,6 +146,8 @@ pub struct Rules {
     pub board: Vec<Space>,
     pub group_names: Vec<String>,
     pub groups: Vec<Vec<usize>>,
+    /// Spaces that can be owned.
+    pub deeds: Vec<usize>,
     pub jail_space: usize,
     pub decks: [Vec<Card>; 2],
     /// Chance that one roll ends on each space, measured by simulation.
@@ -205,7 +208,9 @@ impl Rules {
             return Err(format!("at most {GROUPS} groups"));
         }
         let jail_space = board.iter().position(|s| s.kind == Kind::Jail).ok_or("board has no jail")?;
+        let deeds = (0..SPACES).filter(|&i| board[i].ownable()).collect();
         let mut r = Rules {
+            deeds,
             players: f.players,
             start_cash: f.start_cash,
             go_salary: f.go_salary,
@@ -233,6 +238,11 @@ impl Rules {
         };
         r.landing = r.measure_landing();
         Ok(r)
+    }
+
+    /// The same rules at a table of `n`.
+    pub fn seat(&self, n: usize) -> Rules {
+        Rules { players: n, ..self.clone() }
     }
 
     pub fn allows(&self, item: TradeItem) -> bool {

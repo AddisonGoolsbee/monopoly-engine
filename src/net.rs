@@ -21,6 +21,7 @@ pub const HOLD: [f32; STYLES] = [0.05, 0.2, 0.35, 0.5, 0.65];
 #[derive(Clone)]
 pub struct Net {
     pub w: Vec<f32>,
+    gap: Vec<f32>,
     /// How often each haggling style is played, shaped by who wins with it.
     pub styles: [f32; STYLES * STYLES],
     pub games: u64,
@@ -39,12 +40,26 @@ fn axpy(y: &mut [f32], a: f32, x: &[f32]) {
     }
 }
 
-/// `axpy` with the length known up front, which the compiler unrolls.
+/// y += sum of a * row. Four rows a pass, so `y` is loaded and stored less.
 #[inline(always)]
-fn add<const N: usize>(y: &mut [f32; N], a: f32, x: &[f32]) {
-    let x: &[f32; N] = x[..N].try_into().unwrap();
-    for k in 0..N {
-        y[k] = x[k].mul_add(a, y[k]);
+fn mix<const N: usize>(y: &mut [f32; N], n: usize, w: &[f32], pick: impl Fn(usize) -> (usize, f32)) {
+    let row = |i: usize| -> &[f32; N] { w[i * N..i * N + N].try_into().unwrap() };
+    let mut k = 0;
+    while k + 4 <= n {
+        let [(a, p), (b, q), (c, r), (d, s)] = [pick(k), pick(k + 1), pick(k + 2), pick(k + 3)];
+        let (a, b, c, d) = (row(a), row(b), row(c), row(d));
+        for j in 0..N {
+            y[j] = d[j].mul_add(s, c[j].mul_add(r, b[j].mul_add(q, a[j].mul_add(p, y[j]))));
+        }
+        k += 4;
+    }
+    while k < n {
+        let (a, p) = pick(k);
+        let a = row(a);
+        for j in 0..N {
+            y[j] = a[j].mul_add(p, y[j]);
+        }
+        k += 1;
     }
 }
 
@@ -71,15 +86,14 @@ impl Net {
         for x in &mut w[W3..] {
             *x = rng.normal() * 0.05;
         }
-        Net { w, styles: [1.0 / (STYLES * STYLES) as f32; STYLES * STYLES], games: 0 }
+        let mut net = Net { w, gap: vec![], styles: [1.0 / (STYLES * STYLES) as f32; STYLES * STYLES], games: 0 };
+        net.refresh();
+        net
     }
 
     fn first(&self, a: &Active) -> [f32; H1] {
         let mut h = [0.0; H1];
-        for k in 0..a.n {
-            let i = a.at[k] as usize * H1;
-            add(&mut h, a.val[k], &self.w[i..]);
-        }
+        mix(&mut h, a.n, &self.w[..W2], |k| (a.at[k] as usize, a.val[k]));
         for x in &mut h {
             *x = x.max(0.0);
         }
@@ -87,34 +101,57 @@ impl Net {
     }
 
     /// Same answer as `forward`, without keeping what backprop needs.
+    /// own*h + rest*(sum - h) is (own - rest)*h + rest*sum, so the second
+    /// term is shared by the whole table.
     pub fn predict(&self, f: &Features) -> [f32; MAXP] {
-        let mut own = [[0.0f32; H2]; MAXP];
-        let mut rest = [[0.0f32; H2]; MAXP];
-        let mut all = [0.0f32; H2];
-        for i in 0..MAXP {
-            if !f.alive[i] {
-                continue;
-            }
-            let h = self.first(&f.of[i]);
-            for (k, &x) in h.iter().enumerate() {
-                if x != 0.0 {
-                    add(&mut own[i], x, &self.w[W2 + k * H2..]);
-                    add(&mut rest[i], x, &self.w[W2 + (H1 + k) * H2..]);
-                }
-            }
-            for k in 0..H2 {
-                all[k] += rest[i][k];
-            }
-        }
-        let mut z = [f32::NEG_INFINITY; MAXP];
+        let mut h1 = [[0.0f32; H1]; MAXP];
+        let mut sum = [0.0f32; H1];
         for i in 0..MAXP {
             if f.alive[i] {
-                z[i] = (0..H2)
-                    .map(|k| (self.w[B2 + k] + own[i][k] + all[k] - rest[i][k]).max(0.0) * self.w[W3 + k])
-                    .sum();
+                h1[i] = self.first(&f.of[i]);
+                for k in 0..H1 {
+                    sum[k] += h1[i][k];
+                }
+            }
+        }
+        let mut base: [f32; H2] = self.w[B2..W3].try_into().unwrap();
+        mix(&mut base, H1, &self.w[W2 + H1 * H2..B2], |k| (k, sum[k]));
+        let out: &[f32; H2] = self.w[W3..].try_into().unwrap();
+        let mut z = [f32::NEG_INFINITY; MAXP];
+        // Players side by side: their sums don't wait on each other.
+        let mut h2 = [base; MAXP];
+        let rows = self.gap.as_chunks::<H2>().0;
+        for (k, w) in rows.as_chunks::<4>().0.iter().enumerate() {
+            for i in 0..MAXP {
+                if f.alive[i] {
+                    let x: &[f32; 4] = h1[i][k * 4..k * 4 + 4].try_into().unwrap();
+                    let y = &mut h2[i];
+                    for j in 0..H2 {
+                        let a = w[1][j].mul_add(x[1], w[0][j] * x[0]);
+                        let b = w[3][j].mul_add(x[3], w[2][j] * x[2]);
+                        y[j] += a + b;
+                    }
+                }
+            }
+        }
+        for i in 0..MAXP {
+            if f.alive[i] {
+                let h = &h2[i];
+                let mut lanes = [0.0f32; 8];
+                for k in 0..H2 {
+                    lanes[k % 8] += h[k].max(0.0) * out[k];
+                }
+                z[i] = lanes.iter().sum();
             }
         }
         softmax(z)
+    }
+
+    /// Call after changing weights, before `predict`.
+    pub fn refresh(&mut self) {
+        let own = &self.w[W2..W2 + H1 * H2];
+        let rest = &self.w[W2 + H1 * H2..B2];
+        self.gap = own.iter().zip(rest).map(|(a, b)| a - b).collect();
     }
 
     pub fn forward(&self, f: &Features) -> Cache {
@@ -238,6 +275,7 @@ impl Net {
         for (x, c) in net.styles.iter_mut().chain(net.w.iter_mut()).zip(b[16..].chunks_exact(4)) {
             *x = f32::from_le_bytes(c.try_into().unwrap());
         }
+        net.refresh();
         Ok(net)
     }
 }

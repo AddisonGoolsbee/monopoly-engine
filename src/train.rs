@@ -42,6 +42,11 @@ pub struct Opts {
     pub explore: f32,
     pub seed: u64,
     pub out: String,
+    /// Table sizes to mix, one game each in turn.
+    pub tables: Vec<usize>,
+    /// Share of positions kept from each game.
+    pub keep: f32,
+    pub passes: f32,
 }
 
 struct Sample {
@@ -51,7 +56,7 @@ struct Sample {
 
 struct Played {
     samples: Vec<Sample>,
-    /// (style, won) per seat that used the current net.
+    /// (style, wins above a fair share) per seat that used the current net.
     seats: Vec<(usize, f32)>,
     rolls: u32,
     deals: u32,
@@ -83,13 +88,15 @@ fn self_play(r: &Rules, net: &Arc<Net>, old: &[Arc<Net>], o: &Opts, explore: f32
             y[i] = (1.0 - o.lambda) * ahead[i] + o.lambda * y[i];
         }
         ahead = value(net, r, &s);
-        samples.push(Sample { s, y });
+        if rng.unit() < o.keep {
+            samples.push(Sample { s, y });
+        }
     }
     let seats = g
         .agents
         .iter()
         .filter(|a| guest.as_ref().is_none_or(|x| x.0 != a.me))
-        .map(|a| (a.style, last[a.me]))
+        .map(|a| (a.style, last[a.me] - 1.0 / r.players as f32))
         .collect();
     Played { samples, seats, rolls: g.s.rolls, deals: g.tally.deals, draw: g.s.winner == DRAW }
 }
@@ -128,6 +135,7 @@ fn learn(r: &Rules, net: &mut Net, adam: &mut Adam, batch: &[&Sample], threads: 
         *x *= k;
     }
     adam.step(&mut net.w, &g, lr);
+    net.refresh();
     loss * k
 }
 
@@ -150,6 +158,7 @@ pub fn duel(r: &Rules, a: &Brain, b: &Brain, games: usize, threads: usize, seed:
 }
 
 pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
+    let tables: Vec<Rules> = o.tables.iter().map(|&n| r.seat(n)).collect();
     let mut net = start.unwrap_or_else(|| Net::new(o.seed));
     let mut adam = Adam::default();
     let mut rng = Rng::new(o.seed ^ 0xABCD);
@@ -182,14 +191,14 @@ pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
         }
         let seed = rng.next();
         let clock = Instant::now();
-        let played = spread(o.threads, o.games, |i| self_play(r, &shared, &old, o, explore, seed.wrapping_add(i as u64)));
+        let played = spread(o.threads, o.games, |i| self_play(&tables[i % tables.len()], &shared, &old, o, explore, seed.wrapping_add(i as u64)));
         let speed = o.games as f32 / clock.elapsed().as_secs_f32();
         net.games += o.games as u64;
         let n = o.games as f32;
         let rolls = played.iter().map(|p| p.rolls as f32).sum::<f32>() / n;
         let deals = played.iter().map(|p| p.deals as f32).sum::<f32>() / n;
         let draws = played.iter().filter(|p| p.draw).count() as f32 / n * 100.0;
-        learn_styles(&mut net, r.players, played.iter().flat_map(|p| &p.seats));
+        learn_styles(&mut net, played.iter().flat_map(|p| &p.seats));
         let mut fresh = 0;
         for x in played.into_iter().flat_map(|p| p.samples) {
             fresh += 1;
@@ -201,7 +210,7 @@ pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
             }
         }
         let size = 1024;
-        let steps = (fresh * 2 / size).max(1);
+        let steps = ((fresh as f32 * o.passes) as usize / size).max(1);
         let mut loss = 0.0;
         for _ in 0..steps {
             let batch: Vec<&Sample> = (0..size).map(|_| &pool[rng.below(pool.len())]).collect();
@@ -215,7 +224,7 @@ pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
 }
 
 /// Styles that win get played more. Nobody decides what fair haggling is.
-fn learn_styles<'a>(net: &mut Net, players: usize, seats: impl Iterator<Item = &'a (usize, f32)>) {
+fn learn_styles<'a>(net: &mut Net, seats: impl Iterator<Item = &'a (usize, f32)>) {
     let mut won = vec![(0.0f32, 0.0f32); net.styles.len()];
     for &(i, w) in seats {
         won[i].0 += w;
@@ -223,7 +232,7 @@ fn learn_styles<'a>(net: &mut Net, players: usize, seats: impl Iterator<Item = &
     }
     for (w, (sum, n)) in net.styles.iter_mut().zip(won) {
         if n > 0.0 {
-            *w *= ((sum / n - 1.0 / players as f32) * (n / (n + 20.0))).exp();
+            *w *= (sum / n * (n / (n + 20.0))).exp();
         }
     }
     let total: f32 = net.styles.iter().sum();

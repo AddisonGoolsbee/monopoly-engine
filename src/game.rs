@@ -175,8 +175,11 @@ impl<'a> Game<'a> {
         }
         let mut q = p;
         loop {
+            // A pair's deals look the same from both ends, so off-turn players
+            // only speak up some of the time.
+            let speaks = q == p || self.rng.below(5) == 0;
             for _ in 0..self.r.trade.offers_per_turn {
-                if self.s.over() || !self.offer(q) {
+                if !speaks || self.s.over() || !self.offer(q) {
                     break;
                 }
             }

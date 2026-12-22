@@ -69,18 +69,18 @@ pub fn extract(r: &Rules, s: &State, f: &mut Features) {
     let mut held = [[0u8; GROUPS]; MAXP];
     let mut free = [0u8; GROUPS];
     let mut left = 0.0;
-    for (sp, b) in r.board.iter().enumerate() {
-        if b.ownable() {
-            match s.owner[sp] {
-                NONE => {
-                    free[b.group] += 1;
-                    left += 1.0;
-                }
-                o => held[o as usize][b.group] += 1,
+    for &sp in &r.deeds {
+        let g = r.board[sp].group;
+        match s.owner[sp] {
+            NONE => {
+                free[g] += 1;
+                left += 1.0;
             }
+            o => held[o as usize][g] += 1,
         }
     }
-    for (sp, x) in rent.iter_mut().enumerate() {
+    for &sp in &r.deeds {
+        let x = &mut rent[sp];
         let o = s.owner[sp];
         if o == NONE {
             continue;
@@ -97,16 +97,29 @@ pub fn extract(r: &Rules, s: &State, f: &mut Features) {
         worth[p] += s.cash[p];
     }
     let alive = s.players().count() as f32;
+    let total: f32 = income.iter().sum();
+    let mut lead = (0, 0, 0);
+    for p in s.players() {
+        if worth[p] > lead.1 {
+            lead = (p, worth[p], lead.1);
+        } else {
+            lead.2 = lead.2.max(worth[p]);
+        }
+    }
     let mut owed = [[0f32; MAXP]; MAXP];
     for p in s.players() {
         let (mut exp, mut worst, mut short, mut bust) = (0.0, 0, 0.0, 0.0);
+        let leave = if s.jail[p] > 0 { 1.0 / 6.0 } else { 1.0 };
         for d in 2..=12 {
-            let sp = (s.pos[p] as usize + d) % SPACES;
+            let mut sp = s.pos[p] as usize + d;
+            if sp >= SPACES {
+                sp -= SPACES;
+            }
             let o = s.owner[sp];
-            if o == NONE || o as usize == p || rent[sp] == 0 {
+            if rent[sp] == 0 || o as usize == p {
                 continue;
             }
-            let odds = TWO_DICE[d] * if s.jail[p] > 0 { 1.0 / 6.0 } else { 1.0 };
+            let odds = TWO_DICE[d] * leave;
             exp += odds * rent[sp] as f32;
             owed[p][o as usize] += odds * rent[sp] as f32;
             worst = worst.max(rent[sp]);
@@ -119,8 +132,8 @@ pub fn extract(r: &Rules, s: &State, f: &mut Features) {
         }
         let a = &mut f.of[p];
         let cash = s.cash[p] as f32;
-        let best_other = s.players().filter(|&q| q != p).map(|q| worth[q]).max().unwrap_or(0);
-        let rivals: f32 = s.players().filter(|&q| q != p).map(|q| income[q]).sum();
+        let best_other = if p == lead.0 { lead.2 } else { lead.1 };
+        let rivals = total - income[p];
         a.push(0, 1.0);
         a.push(1, (cash / 1000.0).min(6.0));
         a.push(2, (cash / 100.0).min(1.0));
@@ -150,8 +163,8 @@ pub fn extract(r: &Rules, s: &State, f: &mut Features) {
         a.push(POS + s.pos[p] as usize, 1.0);
         for g in 0..r.groups.len() {
             let mine = held[p][g] as usize;
-            let at = GROUP + g * PER_GROUP;
             if mine > 0 {
+                let at = GROUP + g * PER_GROUP;
                 a.push(at + mine.min(4) - 1, 1.0);
                 if mine == r.groups[g].len() {
                     a.push(at + 4, 1.0);
@@ -163,7 +176,7 @@ pub fn extract(r: &Rules, s: &State, f: &mut Features) {
             }
         }
     }
-    for sp in 0..SPACES {
+    for &sp in &r.deeds {
         if s.owner[sp] == NONE {
             continue;
         }

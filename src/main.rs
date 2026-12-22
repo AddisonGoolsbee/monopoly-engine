@@ -29,6 +29,9 @@ struct Cli {
     threads: usize,
     #[arg(long, global = true, default_value_t = 1)]
     seed: u64,
+    /// Table size, overriding the rules file. For training see --tables
+    #[arg(long, global = true, value_parser = clap::value_parser!(u8).range(2..=6))]
+    players: Option<u8>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -52,6 +55,13 @@ enum Cmd {
         lambda: f32,
         #[arg(long, default_value_t = 0.01)]
         explore: f32,
+        /// Table sizes to train on, all mixed together
+        #[arg(long, value_delimiter = ',', default_value = "2,3,4,5", value_parser = clap::value_parser!(u8).range(2..=6))]
+        tables: Vec<u8>,
+        #[arg(long, default_value_t = 0.4)]
+        keep: f32,
+        #[arg(long, default_value_t = 4.0)]
+        passes: f32,
     },
     /// One seat of A against a table of B. Each is a model path, "bot" or "random"
     Duel {
@@ -92,11 +102,14 @@ fn main() {
 }
 
 fn run(c: Cli) -> Result<(), String> {
-    let r = Rules::load(&c.rules)?;
+    let mut r = Rules::load(&c.rules)?;
+    if let Some(n) = c.players {
+        r = r.seat(n as usize);
+    }
     match c.cmd {
-        Cmd::Train { out, from, minutes, games, lr, lambda, explore } => {
+        Cmd::Train { out, from, minutes, games, lr, lambda, explore, tables, keep, passes } => {
             let start = from.map(|f| Net::load(&f)).transpose()?;
-            let o = train::Opts { minutes, threads: c.threads, games, lr, lambda, explore, seed: c.seed, out };
+            let o = train::Opts { minutes, threads: c.threads, games, lr, lambda, explore, seed: c.seed, out, tables: tables.iter().map(|&n| n as usize).collect(), keep, passes };
             train::train(&r, start, &o);
         }
         Cmd::Duel { a, b, games } => {

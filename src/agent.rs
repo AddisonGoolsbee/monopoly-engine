@@ -112,6 +112,11 @@ impl Agent {
                 }
                 let mut best = (0, f32::NEG_INFINITY);
                 for (i, o) in opts.iter().enumerate() {
+                    // In training, look at small housekeeping moves only sometimes.
+                    let small = matches!(o.act, Act::Mortgage(_) | Act::Unmortgage(_) | Act::Sell { .. });
+                    if small && !must && self.explore > 0.0 && self.rng.below(5) != 0 {
+                        continue;
+                    }
                     let mut v = value(net, r, &o.state)[p];
                     if self.explore > 0.0 {
                         v += self.rng.normal() * self.explore;
@@ -141,7 +146,11 @@ impl Agent {
                 if self.explore > 0.0 && self.rng.unit() < 0.02 {
                     return self.random_deal(r, s);
                 }
-                let others: Vec<usize> = s.players().filter(|&q| q != me).collect();
+                let mut others: Vec<usize> = s.players().filter(|&q| q != me).collect();
+                if self.explore > 0.0 {
+                    self.rng.shuffle(&mut others);
+                    others.truncate(2);
+                }
                 let share = OPEN[self.style / STYLES];
                 self.said = self.search(&net, r, s, &others, share);
                 self.said
@@ -236,17 +245,17 @@ impl Agent {
             pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
             top.extend(give.iter().map(|&(j, g)| (j, Deal { give: g, ..base })));
             top.extend(take.iter().map(|&(j, t)| (j, Deal { take: t, ..base })));
-            for &(_, give, take) in pairs.iter().take(10) {
+            for &(_, give, take) in pairs.iter().take(6) {
                 let d = Deal { give, take, ..base };
                 top.push((joint(&d), d));
             }
         }
         top.retain(|t| t.0 > 2.0 * EDGE);
         top.sort_by(|a, b| b.0.total_cmp(&a.0));
-        top.truncate(3);
+        top.truncate(2);
         let mut best: Option<(f32, Deal)> = None;
         for (mut score, mut d) in top {
-            for _ in 0..2 {
+            for _ in 0..1 {
                 let rest = [(true, tradeable(r, s, me) & !d.give), (false, tradeable(r, s, d.b) & !d.take)];
                 let mut better: Option<(f32, Deal)> = None;
                 for (own, m) in rest {
@@ -292,19 +301,36 @@ fn solve_cash(net: &Net, r: &Rules, s: &State, d: &Deal, v0: &[f32; MAXP], share
     if !r.allows(crate::rules::TradeItem::Cash) {
         return ok(0).map(|g| done(0, g));
     }
+    // The gap to the wanted split is close to linear in cash, so false
+    // position lands in a few tries.
+    let gap = |g: (f32, f32)| g.0 - share * (g.0 + g.1);
     let (mut lo, mut hi) = (-s.cash[d.b], s.cash[d.a]);
-    for _ in 0..7 {
-        let mid = (lo + hi).div_euclid(2);
-        match gains(mid) {
-            Some((a, b)) if a < share * (a + b) || a <= EDGE => hi = mid,
-            Some(_) => lo = mid,
-            None => {
-                if mid > 0 { hi = mid } else { lo = mid }
-            }
+    let (mut x, mut slope) = (0, -0.0003);
+    let mut best: Option<(f32, i32, (f32, f32))> = None;
+    let mut last: Option<(i32, f32)> = None;
+    for _ in 0..4 {
+        let Some(g) = gains(x) else { break };
+        let e = gap(g);
+        if g.0 > EDGE && g.1 > EDGE && best.is_none_or(|b| e.abs() < b.0) {
+            best = Some((e.abs(), x, g));
         }
+        if e.abs() < 0.003 {
+            break;
+        }
+        if e > 0.0 { lo = lo.max(x) } else { hi = hi.min(x) }
+        if let Some((x0, e0)) = last
+            && x != x0
+        {
+            slope = ((e - e0) / (x - x0) as f32).clamp(-0.003, -0.00005);
+        }
+        last = Some((x, e));
+        let next = ((x as f32 - e / slope) as i32).clamp(lo, hi).div_euclid(5) * 5;
+        if next == x {
+            break;
+        }
+        x = next;
     }
-    let cash = (lo + hi).div_euclid(2).div_euclid(5) * 5;
-    ok(cash).map(|g| done(cash, g))
+    best.map(|(_, x, g)| done(x, g))
 }
 
 fn completes(r: &Rules, s: &State, p: usize, sp: usize) -> bool {
