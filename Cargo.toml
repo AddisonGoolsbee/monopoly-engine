@@ -3,6 +3,7 @@ name = "monopoly-engine"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "MIT"
 description = "Monopoly house rules lab with self-play neural net players"
 repository = "https://github.com/AddisonGoolsbee/monopoly-engine"
 

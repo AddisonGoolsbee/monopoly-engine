@@ -103,3 +103,7 @@ To add a rule here: put a field in `rules.rs`, use it in `game.rs` or `options.r
 - Trades happen at the start of a turn or when someone can't pay, not at any moment.
 - No promises ("I won't build there"). Only things that change hands now, and loans.
 - When someone goes broke to the bank, their deeds go back up for sale instead of to auction.
+
+### License
+
+MIT
