@@ -33,10 +33,6 @@ pub struct TradeRules {
     pub offers_per_turn: u32,
     /// Most players in one deal.
     pub max_players: u32,
-    /// Paid back on each loan every time the borrower passes GO.
-    pub loan_payment: i32,
-    /// Most a player can owe in total.
-    pub loan_limit: i32,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -45,7 +41,6 @@ pub enum TradeItem {
     Property,
     Cash,
     JailCard,
-    Loan,
 }
 
 #[derive(Deserialize, Debug)]

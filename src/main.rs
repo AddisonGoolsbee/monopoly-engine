@@ -4,7 +4,7 @@ use monopoly_engine::game::Game;
 use monopoly_engine::net::Net;
 use monopoly_engine::rng::Rng;
 use monopoly_engine::rules::Rules;
-use monopoly_engine::{report, train};
+use monopoly_engine::{report, train, view};
 use std::sync::Arc;
 
 const MODEL: &str = "models/config.bin";
@@ -71,6 +71,14 @@ enum Cmd {
         #[arg(default_value = MODEL)]
         model: String,
     },
+    /// Write one game as a page you can step through
+    View {
+        #[arg(default_value = MODEL)]
+        model: String,
+        /// Open it in the browser
+        #[arg(long)]
+        open: bool,
+    },
     /// Games per second
     Bench {
         who: String,
@@ -123,6 +131,13 @@ fn run(c: Cli) -> Result<(), String> {
         }
         Cmd::Report { model, games } => report::report(&r, &Arc::new(load(&r, &model)?), games, c.threads, c.seed),
         Cmd::Watch { model } => report::watch(&r, &Arc::new(load(&r, &model)?), c.seed),
+        Cmd::View { model, open } => {
+            let path = view::view(&r, &Arc::new(load(&r, &model)?), c.seed, &model)?;
+            println!("{path}");
+            if open && !std::process::Command::new("open").arg(&path).status().map_err(|e| format!("open: {e}"))?.success() {
+                return Err(format!("could not open {path}"));
+            }
+        }
         Cmd::Bench { who, games } => {
             let b = brain(&r, &who)?;
             let t = std::time::Instant::now();

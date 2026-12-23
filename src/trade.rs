@@ -5,14 +5,6 @@ use crate::state::{MAXP, NONE, State};
 pub const CARD0: usize = SPACES;
 pub const ASSETS: usize = SPACES + 2;
 
-/// A promise to pay later, an installment each time `from` passes GO.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Loan {
-    pub from: usize,
-    pub to: usize,
-    pub amount: i32,
-}
-
 /// A deal between any number of players: who gets what, all at once.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Deal {
@@ -22,7 +14,6 @@ pub struct Deal {
     pub to: [u8; ASSETS],
     /// Change in each player's cash. Adds up to zero.
     pub cash: [i32; MAXP],
-    pub loan: Option<Loan>,
 }
 
 pub fn bits(mut m: u64) -> impl Iterator<Item = usize> {
@@ -33,6 +24,11 @@ pub fn bits(mut m: u64) -> impl Iterator<Item = usize> {
             i
         })
     })
+}
+
+/// Players are counted from 1 when people read them.
+pub fn name(p: usize) -> String {
+    format!("P{}", p + 1)
 }
 
 pub fn seats(who: u8) -> impl Iterator<Item = usize> {
@@ -60,7 +56,7 @@ pub fn tradeable(r: &Rules, s: &State, p: usize) -> u64 {
 }
 
 impl Deal {
-    pub const EMPTY: Deal = Deal { moves: 0, from: [NONE; ASSETS], to: [NONE; ASSETS], cash: [0; MAXP], loan: None };
+    pub const EMPTY: Deal = Deal { moves: 0, from: [NONE; ASSETS], to: [NONE; ASSETS], cash: [0; MAXP] };
 
     pub fn send(mut self, asset: usize, from: usize, to: usize) -> Self {
         self.moves |= 1 << asset;
@@ -85,17 +81,7 @@ impl Deal {
 
     /// The same assets with no money attached.
     pub fn assets(self) -> Self {
-        Deal { cash: [0; MAXP], loan: None, ..self }
-    }
-
-    /// What each player ends up paid, IOUs at face value.
-    pub fn paid(&self) -> [f32; MAXP] {
-        let mut x = self.cash;
-        if let Some(l) = self.loan {
-            x[l.from] = x[l.from].min(0) - l.amount;
-            x[l.to] = x[l.to].max(0) + l.amount;
-        }
-        x.map(|v| v as f32)
+        Deal { cash: [0; MAXP], ..self }
     }
 
     pub fn same_assets(&self, d: &Deal) -> bool {
@@ -110,9 +96,6 @@ impl Deal {
         }
         for p in 0..MAXP {
             m |= ((self.cash[p] != 0) as u8) << p;
-        }
-        if let Some(l) = self.loan {
-            m |= 1 << l.from | 1 << l.to;
         }
         m
     }
@@ -137,24 +120,17 @@ impl Deal {
         if t.cash.iter().any(|&c| c < 0) {
             return None;
         }
-        if let Some(l) = self.loan {
-            if l.amount <= 0 || t.owed_by(l.from) + l.amount > r.trade.loan_limit {
-                return None;
-            }
-            t.owes[l.from][l.to] += l.amount as u16;
-        }
         Some(t)
     }
 
     pub fn legal(&self, r: &Rules, s: &State) -> bool {
         let who = self.members();
-        (self.moves != 0 || self.loan.is_some())
+        self.moves != 0
             && (2..=r.trade.max_players).contains(&who.count_ones())
             && seats(who).all(|p| s.alive[p])
             && bits(self.moves).all(|x| self.from[x] != self.to[x] && tradeable(r, s, self.from[x] as usize) >> x & 1 == 1)
             && self.cash.iter().sum::<i32>() == 0
             && (self.cash == [0; MAXP] || r.allows(TradeItem::Cash))
-            && self.loan.is_none_or(|l| l.from != l.to && r.allows(TradeItem::Loan))
     }
 
     pub fn describe(&self, r: &Rules) -> String {
@@ -169,19 +145,14 @@ impl Deal {
                     .map(|x| if x >= CARD0 { "jail card".into() } else { r.board[x].name.clone() })
                     .collect();
                 if !v.is_empty() {
-                    gives.push(if two { v.join(" + ") } else { format!("{} to P{q}", v.join(" + ")) });
+                    gives.push(if two { v.join(" + ") } else { format!("{} to {}", v.join(" + "), name(q)) });
                 }
             }
             if self.cash[p] < 0 {
                 gives.push(format!("${}", -self.cash[p]));
             }
-            if let Some(l) = self.loan
-                && l.from == p
-            {
-                gives.push(if two { format!("${} IOU", l.amount) } else { format!("${} IOU to P{}", l.amount, l.to) });
-            }
             if two {
-                out.push(format!("P{p}'s {}", if gives.is_empty() { "nothing".into() } else { gives.join(" + ") }));
+                out.push(format!("{}'s {}", name(p), if gives.is_empty() { "nothing".into() } else { gives.join(" + ") }));
                 continue;
             }
             let mut parts = vec![];
@@ -191,7 +162,7 @@ impl Deal {
             if self.cash[p] > 0 {
                 parts.push(format!("gets ${}", self.cash[p]));
             }
-            out.push(format!("P{p} {}", if parts.is_empty() { "gives nothing".into() } else { parts.join(" and ") }));
+            out.push(format!("{} {}", name(p), if parts.is_empty() { "gives nothing".into() } else { parts.join(" and ") }));
         }
         out.join(if two { " for " } else { " | " })
     }

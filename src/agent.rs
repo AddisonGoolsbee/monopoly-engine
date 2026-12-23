@@ -2,15 +2,16 @@ use crate::features::{Features, extract};
 use crate::net::{HOLD, Net, OPEN, STYLES};
 use crate::options::{Act, Opt};
 use crate::rng::Rng;
-use crate::rules::{Kind, Rules, SPACES, TradeItem};
+use crate::rules::{Kind, Rules, SPACES};
 use crate::search::{Ask, Book, best_offer, price};
 use crate::state::{DRAW, MAXP, NONE, State};
-use crate::trade::{Deal, Loan, bits, seats, tradeable};
+use crate::trade::{Deal, bits, seats, tradeable};
 use std::sync::Arc;
 
 pub const ROUNDS: usize = 4;
-/// Smallest gain in win odds worth shaking hands over.
-pub const EDGE: f32 = 0.004;
+/// Smallest gain in win odds worth shaking hands over. The search tries so
+/// many deals that small gains are mostly the net being wrong.
+pub const EDGE: f32 = 0.01;
 /// Smallest gain worth acting on. Below this it's net noise.
 const NUDGE: f32 = 0.002;
 
@@ -145,7 +146,7 @@ impl Agent {
                 }
                 let with = s.players().fold(0, |m, p| m | 1 << p) & !no;
                 let ask = Ask { net: &net, r, s, me, share: OPEN[self.style / STYLES], with };
-                self.said = best_offer(&ask, book, &mut self.rng);
+                self.said = best_offer(&ask, book);
                 self.said
             }
         }
@@ -180,13 +181,14 @@ impl Agent {
                     return Reply::Reject;
                 }
                 let ask = Ask { net: &net, r, s, me, share: floor, with: who };
-                let loan = deal.loan.filter(|l| who.count_ones() == 2 && deal.cash[l.from] >= 0).map(|l| (l.from, l.to, deal.cash[l.from]));
-                let counter = match price(&ask, &v0, deal, who, loan, (deal.paid(), [0.0003; MAXP])) {
-                    None if round == 0 => best_offer(&ask, book, &mut self.rng),
+                let counter = match price(&ask, &v0, deal, who, deal.cash.map(|c| c as f32), [0.0003; MAXP]) {
+                    None if round == 0 => best_offer(&ask, book),
                     same => same.map(|x| x.deal),
                 };
                 match counter {
-                    Some(d) if self.said != Some(d) => {
+                    // Already the best price this player can get.
+                    Some(d) if d == *deal && mine > EDGE => Reply::Accept,
+                    Some(d) if d != *deal && self.said != Some(d) => {
                         self.said = Some(d);
                         Reply::Counter(d)
                     }
@@ -212,11 +214,6 @@ impl Agent {
         }
         let cash = (self.rng.normal() * 15.0) as i32 * 10;
         d = d.pay(me, ring[0], cash);
-        if r.allows(TradeItem::Loan) && self.rng.below(3) == 0 {
-            let amount = 50 * (1 + self.rng.below(8)) as i32;
-            let (from, to) = if self.rng.below(2) == 0 { (me, ring[0]) } else { (ring[0], me) };
-            d.loan = Some(Loan { from, to, amount });
-        }
         (d.legal(r, s) && d.apply(r, s).is_some()).then_some(d)
     }
 }
@@ -294,11 +291,10 @@ fn bot_gain(r: &Rules, s: &State, d: &Deal, me: usize) -> f32 {
             (bot_worth(r, s, q, to(q)) - list).max(0.0)
         })
         .sum();
-    let iou = d.loan.map_or(0.0, |l| if l.from == me { -l.amount as f32 } else if l.to == me { 0.7 * l.amount as f32 } else { 0.0 });
     if s.cash[me] + d.cash[me] < 100 && d.cash[me] < 0 {
         return -1.0;
     }
-    get - lose - 0.5 * help + d.cash[me] as f32 + iou - 10.0
+    get - lose - 0.5 * help + d.cash[me] as f32 - 10.0
 }
 
 fn bot_propose(r: &Rules, s: &State, me: usize, no: u8) -> Option<Deal> {

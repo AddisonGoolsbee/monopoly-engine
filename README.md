@@ -12,10 +12,13 @@ alias mono=target/release/monopoly-engine
 
 cp config.example.toml config.toml            # house rules, edit as you like
 mono watch models/example.bin                 # one game, trades and all
+mono view models/example.bin --open           # the same game step by step, in your browser
 mono report models/example.bin                # what players do, over 2,000 games
 ```
 
 `mono --seed 7 watch` plays a different game. The numbers in brackets are each player's odds of winning.
+
+`view` writes one HTML page to `runs/`: the board with everyone's pieces, and next to it their odds, cash and properties at every step. Arrow keys step, space plays, T jumps to the next turn, D to the next deal.
 
 ### Your own rules
 
@@ -23,7 +26,7 @@ Edit `config.toml` (it's gitignored), then retrain. A net only knows the rules i
 
 ```
 mono train --from models/example.bin --minutes 3 --explore 0.005    # small change
-mono train --minutes 9                                              # from zero, for big ones
+mono train --minutes 6                                              # from zero, for big ones
 mono watch
 mono report
 ```
@@ -32,11 +35,11 @@ That writes `models/config.bin`, which `watch` and `report` use by default. Chan
 
 To see if a retrain mattered, `mono duel models/config.bin models/example.bin` puts one new player at a table of old ones.
 
-The example config is my table's house rules: $400 for landing on GO, a Free Parking pot, no auctions, actions only before you roll, no free passes in trades, and loans. Each one is a switch, with the official value noted next to it. Prices, rents and cards are in `rules/`. Point `board` and `cards` at your own files to change them.
+The example config is my table's house rules: $400 for landing on GO, a Free Parking pot, no auctions, actions only before you roll, and no free passes in trades. Each one is a switch, with the official value noted next to it. Prices, rents and cards are in `rules/`. Point `board` and `cards` at your own files to change them.
 
 ### The neural net
 
-One net plays every seat. Its weights are in `models/example.bin`, trained on `config.example.toml`: 31,168 numbers, 122 KB.
+One net plays every seat. Its weights are in `models/example.bin`, trained on `config.example.toml`: 15,488 numbers, 62 KB.
 
 It answers one question: **given this position, what are each player's odds of winning?**
 
@@ -45,9 +48,9 @@ It has no list of moves and nobody told it any strategy. When a player has a cho
 What it looks like (`src/net.rs`):
 
 ```
-422 facts about a player  ->  64  ->  32  ->  score
+418 facts about a player  ->  32  ->  32  ->  score
                                ^
-          the other players' 64s, added up
+          the other players' 32s, added up
 ```
 
 Every player goes through the same weights, and the scores turn into odds that add up to 100%. That's why the same net works at any table size.
@@ -58,21 +61,21 @@ What it sees (`src/features.rs`):
 - which deeds, houses and mortgages they have, and how close each color group is
 - where they are, whose turn it is, jail
 - rent they could owe on the next roll, the odds of not being able to pay, and what others could owe them
-- the Free Parking pot and loans
+- the Free Parking pot
 
 Rents and landing odds are worked out from your rules files, so those change when your rules do.
 
 How it learns (`src/train.rs`):
 
 1. Play 512 games against itself, with some random moves so it sees new things. Sometimes one seat is an older version.
-2. Go back through each game. Every position gets a target: partly who won, partly what the net thought a bit later in that game.
-3. Nudge the weights toward those targets, then repeat.
+2. Go back through each game. Every position gets a target: partly who won, partly what the net thought a bit later in that game. A brand new net only uses who won, since its own guesses are worthless.
+3. Nudge the weights toward those targets, then repeat. The average of recent weights is what plays and gets saved, since it's steadier.
 
 It starts out random and loses to a simple hand-written bot nearly every time. The first games are long and aimless, and it gets good in a few minutes.
 
 ### Trades
 
-Nobody scripted what a good trade is. A trade is worth making if everyone in it ends up with better odds of winning.
+Nobody scripted what a good trade is. A trade is worth making if it raises everyone's odds of winning by at least 1 point. The search looks at so many deals that smaller gains are mostly the net being wrong.
 
 Finding one is the hard part (`src/search.rs`). There are far too many possible deals to try, so the search:
 
@@ -84,8 +87,6 @@ Finding one is the hard part (`src/search.rs`). There are far too many possible 
 Deals can have any number of players, deeds, jail cards and cash. Then they haggle: anyone in the deal can accept, walk away or counter, and everyone has to agree to the same terms. How greedy to be is learned too, from who wins.
 
 Odds always add up to 100%, so players in a deal can only gain from the ones left out. Nets never trade in a 2 player game, and a deal never includes the whole table.
-
-Loans are IOUs. The borrower pays some back each time they pass GO. If they go broke, it's gone. Take `"loan"` out of `allow` to turn them off.
 
 ### Use it from another project
 
@@ -101,7 +102,7 @@ To add a rule here: put a field in `rules.rs`, use it in `game.rs` or `options.r
 ### Shortcuts
 
 - Trades happen at the start of a turn or when someone can't pay, not at any moment.
-- No promises ("I won't build there"). Only things that change hands now, and loans.
+- No promises ("I won't build there"). Only things that change hands now.
 - When someone goes broke to the bank, their deeds go back up for sale instead of to auction.
 
 ### License

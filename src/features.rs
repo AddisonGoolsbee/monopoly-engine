@@ -1,7 +1,7 @@
 use crate::rules::{GROUPS, Kind, Rules, SPACES};
 use crate::state::{MAXP, NONE, State};
 
-const SCALARS: usize = 32;
+const SCALARS: usize = 28;
 const POS: usize = SCALARS;
 const OWN: usize = POS + SPACES;
 const MORT: usize = OWN + SPACES;
@@ -143,14 +143,8 @@ pub fn extract(r: &Rules, s: &State, f: &mut Features) {
         a.push(2, (cash / 100.0).min(1.0));
         a.push(3, (cash / 300.0).min(1.0));
         a.push(4, (cash / 800.0).min(1.0));
-        let next = |from: usize, to: usize| (s.owes[from][to] as i32).min(r.trade.loan_payment) as f32;
-        let owed_me = |q: usize| s.owes[q][p] as i32;
-        a.push(5, s.owed_by(p) as f32 / 500.0);
-        a.push(6, s.players().map(owed_me).sum::<i32>() as f32 / 500.0);
-        a.push(28, s.players().map(|q| next(p, q)).sum::<f32>() / 200.0);
-        a.push(29, s.players().map(|q| next(q, p)).sum::<f32>() / 200.0);
-        a.push(30, s.players().map(|q| owed_me(q).min(s.cash[q] + raise[q])).sum::<i32>() as f32 / 500.0);
-        a.push(31, pot);
+        a.push(5, pot);
+        a.push(6, s.rolls as f32 / r.max_rolls as f32);
         a.push(7, worth[p] as f32 / 3000.0);
         a.push(8, raise[p] as f32 / 1500.0);
         a.push(9, (worth[p] - best_other) as f32 / 2000.0);

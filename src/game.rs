@@ -261,16 +261,6 @@ impl<'a> Game<'a> {
         self.s.pos[p] = (to % SPACES) as u8;
         if to >= SPACES {
             self.s.cash[p] += if to == SPACES { self.r.land_on_go } else { self.r.go_salary };
-            self.repay(p);
-        }
-    }
-
-    /// Pays an installment on each loan.
-    fn repay(&mut self, p: usize) {
-        for q in 0..MAXP {
-            let due = (self.s.owes[p][q] as i32).min(self.r.trade.loan_payment);
-            self.s.owes[p][q] -= due as u16;
-            self.charge(p, due, q as u8);
         }
     }
 
@@ -302,7 +292,7 @@ impl<'a> Game<'a> {
     }
 
     pub fn land(&mut self, p: usize, dice: i32, card: Option<Card>) {
-        if self.s.over() || !self.s.alive[p] {
+        if self.s.over() {
             return;
         }
         let r = self.r;

@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monopoly game</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --page: #eef1ee; --card: #ffffff; --tile: #ffffff; --middle: #f6f8f6; --edge: #aab3ac;
+  --ink: #191919; --soft: #5c625e; --line: #dfe3e0; --hatch: rgba(0,0,0,.13); --wash: rgba(0,0,0,.055);
+  --up: #006c10; --down: #b82626;
+  --p0: #257de0; --p1: #f47230; --p2: #00b894; --p3: #f2a600; --p4: #ee7fac; --p5: #008a17;
+  --rail: #4a4f4c; --utility: #a3aaa5; --darkblue: #1d4fa3;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #0f1110; --card: #191b1a; --tile: #202322; --middle: #161817; --edge: #4b524e;
+    --ink: #efefef; --soft: #a3aaa6; --line: #303533; --hatch: rgba(255,255,255,.14); --wash: rgba(255,255,255,.075);
+    --up: #53c556; --down: #f08080;
+    --p0: #338ced; --p1: #e76624; --p2: #00a888; --p3: #d28e05; --p4: #e24d8b; --p5: #0aac23;
+    --rail: #8b928e; --utility: #5d6460; --darkblue: #3f74d6;
+  }
+}
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; }
+body {
+  --side: min(100vh - 16px, 56vw);
+  background: var(--page); color: var(--ink);
+  font: 13px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif;
+  display: grid; grid-template-columns: var(--side) minmax(0, 1fr); gap: 10px; padding: 8px; overflow: hidden;
+}
+button, select { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--edge); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+button:hover:not(:disabled) { background: var(--wash); }
+button:disabled { opacity: .4; cursor: default; }
+:focus-visible { outline: 2px solid var(--p0); outline-offset: 1px; }
+
+.seat { display: inline-block; border-radius: 99px; padding: 0 6px; font-weight: 700; color: #fff; background: var(--c); white-space: nowrap; }
+.s0 { --c: var(--p0); } .s1 { --c: var(--p1); } .s2 { --c: var(--p2); } .s3 { --c: var(--p3); } .s4 { --c: var(--p4); } .s5 { --c: var(--p5); }
+.seat.s1, .seat.s2, .seat.s3, .seat.s4, .piece.s1, .piece.s2, .piece.s3, .piece.s4, .own.s1, .own.s2, .own.s3, .own.s4, .to.s1, .to.s2, .to.s3, .to.s4 { color: #0b0b0b; }
+
+#board {
+  width: var(--side); height: var(--side); position: relative; container-type: size; align-self: center;
+  display: grid; grid-template: 1.55fr repeat(9, 1fr) 1.55fr / 1.55fr repeat(9, 1fr) 1.55fr;
+  gap: 1px; background: var(--edge); border: 1px solid var(--edge); border-radius: 6px; overflow: hidden;
+}
+.tile { background: var(--tile); display: flex; position: relative; min-width: 0; min-height: 0; overflow: hidden; font-size: 1.18cqw; line-height: 1.12; }
+.tile.bottom { flex-direction: column; } .tile.top { flex-direction: column-reverse; }
+.tile.left { flex-direction: row-reverse; } .tile.right { flex-direction: row; }
+.bar { flex: 0 0 2.2cqw; display: flex; align-items: center; justify-content: center; gap: .2cqw; background: var(--g); }
+.left .bar, .right .bar { flex-direction: column; }
+.house { width: 1.25cqw; height: 1.25cqw; background: #15803d; border: 1.5px solid #fff; border-radius: 2px; }
+.hotel { background: #b91c1c; width: 3.4cqw; }
+.left .hotel, .right .hotel { width: 1.4cqw; height: 3.4cqw; }
+.body { flex: 1; min-width: 0; min-height: 0; padding: .35cqw .1cqw; text-align: center; }
+.body b { display: block; font-weight: 600; letter-spacing: -.02em; }
+.body .long { font-size: 1.08cqw; }
+.left .body, .right .body { padding-top: .6cqw; }
+.body span { color: var(--soft); }
+.own { flex: 0 0 1.75cqw; font-weight: 700; color: #fff; display: flex; align-items: center; justify-content: center; position: relative; z-index: 2; }
+.left .own, .right .own { flex-basis: 2.2cqw; }
+.own.on { background: var(--c); }
+.mort .body { background: repeating-linear-gradient(45deg, var(--hatch) 0 2px, transparent 2px 6px); }
+.mort .body .price { font-weight: 700; color: var(--down); background: var(--tile); }
+.corner .body { padding-top: 1.2cqw; font-size: 1.4cqw; }
+.cell { position: absolute; right: 0; top: 0; width: 66%; height: 66%; background: var(--wash); border: solid var(--edge); border-width: 0 0 1px 1px; padding-top: .8cqw; text-align: center; font-size: 1.4cqw; font-weight: 600; }
+.jail .body { display: flex; align-items: flex-end; justify-content: center; padding: 0 0 .5cqw; font-size: 1.18cqw; }
+.jail .own, .corner .own { display: none; }
+.mark { position: absolute; inset: 0; border: 3px solid var(--ink); display: none; }
+.focus .mark { display: block; }
+.to { display: none; background: var(--c); color: #fff; font-weight: 700; padding: .1cqw .6cqw; border-radius: 4px; }
+.moving .mark { display: block; border-color: var(--c); border-width: 4px; } .moving .to { display: inline-block; } .moving .price { display: none; }
+.piece {
+  position: absolute; width: 2.45cqw; height: 2.45cqw; border-radius: 50%; transform: translate(-50%, -50%); z-index: 3;
+  background: var(--c); color: #fff; font-size: 1.2cqw; font-weight: 700; display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 0 0 1.5px var(--tile), 0 1px 3px 1px rgba(0,0,0,.4); transition: left .25s, top .25s;
+}
+.piece.now { box-shadow: 0 0 0 2.5px var(--ink); z-index: 5; }
+@media (prefers-reduced-motion: reduce) { .piece { transition: none; } }
+
+#middle { grid-area: 2 / 2 / 11 / 11; background: var(--middle); padding: 14px 16px 8px; display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 10px; }
+#top { display: flex; justify-content: space-between; align-items: center; color: var(--soft); }
+#top strong { color: var(--ink); font-weight: 600; }
+#now { display: flex; gap: 14px; align-items: center; min-height: 66px; }
+#dice { display: flex; gap: 6px; flex: none; }
+.die { width: 40px; height: 40px; border: 1.5px solid var(--edge); border-radius: 8px; background: var(--card); display: grid; grid-template: repeat(3, 1fr) / repeat(3, 1fr); padding: 6px; place-items: center; }
+.die i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink); }
+.die.blank { border-style: dashed; opacity: .55; }
+#words { min-width: 0; }
+#words h1 { font-size: 21px; line-height: 1.2; font-weight: 650; text-wrap: balance; }
+#words p { color: var(--soft); margin-top: 3px; }
+#deal { flex: 0 1 auto; display: grid; gap: 6px; overflow: auto; min-height: 0; }
+#deal:empty { display: none; }
+#deal div { display: flex; gap: 10px; align-items: baseline; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; }
+#deal small { color: var(--soft); font-size: 12px; }
+#deal .part { flex: 1 1 0; min-width: 165px; }
+#deal .thing { white-space: nowrap; }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; background: var(--g, var(--soft)); margin-right: 4px; }
+#chartbox { margin-top: auto; flex: 0 1000 290px; min-height: 120px; display: flex; flex-direction: column; }
+#legend { display: flex; gap: 12px; align-items: center; color: var(--soft); font-size: 12px; padding-bottom: 4px; }
+#legend strong { color: var(--ink); font-weight: 600; margin-right: auto; }
+#legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; background: var(--c); vertical-align: middle; margin-right: 4px; }
+#chart { flex: 1; min-height: 0; position: relative; cursor: pointer; touch-action: none; }
+#chart svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+#chart text { fill: var(--soft); font-size: 11px; font-variant-numeric: tabular-nums; }
+#tip { position: absolute; display: none; pointer-events: none; background: var(--card); border: 1px solid var(--edge); border-radius: 6px; padding: 5px 8px; font-size: 12px; z-index: 6; white-space: nowrap; bottom: 26px; font-variant-numeric: tabular-nums; }
+#tip i { display: inline-block; width: 12px; height: 3px; background: var(--c); vertical-align: middle; margin-right: 5px; }
+#tip em { font-style: normal; color: var(--soft); }
+
+#side { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; height: calc(100vh - 16px); }
+#players { flex: 0 1 auto; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; min-height: 0; overflow: auto; }
+.col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.player { background: var(--card); border: 1px solid var(--line); border-left: 5px solid var(--c); border-radius: 7px; padding: 6px 8px; min-width: 0; flex: 1 0 auto; min-height: var(--least); }
+.player.now { box-shadow: 0 0 0 2px var(--c); border-color: var(--c); }
+.player.out { opacity: .55; min-height: 0; flex-grow: 0; }
+.head { display: flex; align-items: center; gap: 6px; font-size: 12px; min-height: 19px; }
+.tag { border: 1px solid var(--edge); border-radius: 4px; padding: 0 5px; font-size: 11px; white-space: nowrap; }
+.tag.turn { background: var(--ink); color: var(--card); border-color: var(--ink); font-weight: 600; }
+.figs { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-variant-numeric: tabular-nums; margin: 2px 0 4px; white-space: nowrap; flex-wrap: wrap; }
+.figs b { font-size: 18px; font-weight: 650; }
+.figs small { font-size: 11.5px; }
+.narrow .figs span { display: flex; flex-direction: column; min-height: 38px; }
+.narrow .figs span + span { flex-direction: column-reverse; justify-content: flex-end; text-align: right; }
+.up { color: var(--up); } .down { color: var(--down); }
+.deeds { display: flex; flex-wrap: wrap; gap: 3px 4px; font-size: 11px; line-height: 1.3; }
+.set { border-left: 5px solid var(--g); padding: 1px 5px; background: var(--wash); border-radius: 3px; }
+.set span { white-space: nowrap; }
+.set.full { box-shadow: inset 0 0 0 1.5px var(--g); }
+.set u { text-decoration: none; font-weight: 700; }
+.set s { color: var(--soft); }
+.set .n { display: inline-block; background: #15803d; color: #fff; border-radius: 3px; font-weight: 700; font-size: 10px; line-height: 13px; padding: 0 4px; margin-left: 3px; }
+.set .n.h { background: #b91c1c; }
+.none { color: var(--soft); }
+
+#log { flex: 1 1 0; min-height: 90px; overflow-y: auto; background: var(--card); border: 1px solid var(--line); border-radius: 7px; list-style: none; padding: 0; position: relative; }
+#log li { display: flex; gap: 8px; padding: 2px 8px; cursor: pointer; font-size: 12px; white-space: nowrap; align-items: baseline; }
+#log li:hover { background: var(--wash); }
+#log li.first { border-top: 1px solid var(--line); }
+#log li.on { background: var(--ink); color: var(--card); }
+#log li.on span { color: inherit; opacity: .75; }
+#log b { flex: 0 0 34px; text-align: right; font-weight: 400; color: var(--soft); font-variant-numeric: tabular-nums; }
+#log li.on b { color: inherit; }
+#log i { flex: 0 0 8px; height: 8px; border-radius: 50%; background: var(--c, var(--edge)); }
+#log div { overflow: hidden; text-overflow: ellipsis; }
+#log span { color: var(--soft); }
+#controls { background: var(--card); border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; display: grid; gap: 7px; }
+#controls div { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+#controls button { font-weight: 600; white-space: nowrap; }
+#controls label { margin-left: auto; color: var(--soft); white-space: nowrap; }
+#slider { width: 100%; accent-color: var(--p0); display: block; margin: 0; }
+#count { color: var(--soft); font-variant-numeric: tabular-nums; white-space: nowrap; min-width: 128px; text-align: right; }
+#play { min-width: 66px; }
+</style>
+</head>
+<body>
+<div id="board">
+  <div id="middle">
+    <div id="top"><span id="turn"></span><span id="pot"></span></div>
+    <div id="now"><div id="dice"></div><div id="words"><h1></h1><p></p></div></div>
+    <div id="deal"></div>
+    <div id="chartbox">
+      <div id="legend"><strong>Odds of winning</strong></div>
+      <div id="chart"><svg></svg><div id="tip"></div></div>
+    </div>
+  </div>
+</div>
+<div id="side">
+  <div id="players"></div>
+  <ol id="log"></ol>
+  <div id="controls">
+    <div style="flex-wrap:nowrap"><input id="slider" type="range" min="1" aria-label="Step"><span id="count"></span></div>
+    <div>
+      <button id="back" title="Left arrow">Back</button>
+      <button id="next" title="Right arrow">Next</button>
+      <button id="nturn" title="T">Next turn</button>
+      <button id="ndeal" title="D">Next deal</button>
+      <button id="play" title="Space">Play</button>
+      <label>Speed <select id="speed"><option value="1000">slow</option><option value="450" selected>normal</option><option value="180">fast</option><option value="50">very fast</option></select></label>
+    </div>
+  </div>
+</div>
+<script id="game" type="application/json">/*GAME*/</script>
+<script>
+const G = JSON.parse(document.getElementById('game').textContent);
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+const who = p => 'P' + (p + 1);
+const money = n => '$' + n.toLocaleString('en-US');
+const commas = t => t.replace(/\$\d{4,}/g, m => money(+m.slice(1)));
+const COLORS = {
+  brown: '#8b5a2b', lightblue: '#9bd7f0', pink: '#d63a96', orange: '#f08a1d', red: '#e0202b',
+  yellow: '#f7d717', green: '#1f9d55', darkblue: 'var(--darkblue)', rail: 'var(--rail)', utility: 'var(--utility)',
+};
+const color = g => COLORS[G.groups[g][0]] || G.groups[g][0];
+const thing = i => i < 40 ? G.board[i][0] : 'jail card';
+
+const S = [];
+{
+  let a = { tiles: G.board.map(() => [-1, 0, 0]) }, turn = -1, dice = null;
+  G.steps.forEach((x, i) => {
+    const s = { ...a, ...x, tiles: a.tiles };
+    s.f = x.f || []; s.g = x.g; s.w = commas(x.w); s.n = commas(x.n || '');
+    if (x.o) {
+      s.tiles = a.tiles.slice();
+      for (const [sp, ...v] of x.o) s.tiles[sp] = v;
+    }
+    s.first = x.t !== turn && i > 0;
+    if (x.t !== turn) dice = null;
+    if (x.d) dice = x.d;
+    s.dice = dice;
+    turn = x.t;
+    S.push(s);
+    a = s;
+  });
+}
+const N = S.length, P = G.players, COLS = P > 4 ? 3 : 2;
+document.title = 'Monopoly game, seed ' + G.seed;
+
+const place = i => i < 10 ? [11, 11 - i, 'bottom'] : i < 20 ? [21 - i, 1, 'left'] : i < 30 ? [1, i - 19, 'top'] : [i - 29, 11, 'right'];
+const caption = b => b[1] === 'tax' ? 'pay ' + money(b[3]) : b[1] === 'go' ? 'land here: ' + money(G.go) : b[3] ? money(b[3]) : '';
+const tiles = G.board.map((b, i) => {
+  const [row, col, side] = place(i);
+  const t = el('div', 'tile ' + side + (i % 10 ? '' : ' corner') + (i === G.jail ? ' jail' : ''));
+  t.style.gridArea = row + ' / ' + col;
+  if (b[1] === 'street') {
+    t.bar = el('div', 'bar');
+    t.bar.style.setProperty('--g', color(b[2]));
+    t.append(t.bar);
+  }
+  const body = el('div', 'body');
+  t.price = el('span', 'price', caption(b));
+  t.own = el('div', 'own');
+  t.to = el('div');
+  if (i === G.jail) {
+    t.append(el('div', 'cell', b[0]));
+    body.append(el('span', '', 'just visiting'));
+  } else {
+    body.append(el('b', /\S{13}/.test(b[0]) ? 'long' : '', b[0]), t.price, t.to);
+  }
+  t.append(body, t.own, el('div', 'mark'));
+  $('board').append(t);
+  return t;
+});
+const pieces = Array.from({ length: P }, (_, p) => {
+  const e = el('div', 'piece s' + p, who(p));
+  $('board').append(e);
+  return e;
+});
+
+const LONG = 1.55, FULL = 9 + 2 * LONG;
+const span = n => n === 1 ? [0, LONG] : n === 11 ? [LONG + 9, LONG] : [LONG + n - 2, 1];
+function spots(s) {
+  const at = {};
+  for (let p = 0; p < P; p++) if (s.a[p]) (at[s.x[p] + (s.j[p] ? 'j' : '')] ||= []).push(p);
+  const out = {};
+  for (const [k, ps] of Object.entries(at)) {
+    const i = parseInt(k), jailed = k.endsWith('j'), [row, col, side] = place(i);
+    const [y, h] = span(row), [x, w] = span(col);
+    let cx = x + w / 2, cy, gap = .3;
+    if (i === G.jail) {
+      cx = jailed ? x + w * .67 : x + w * .17;
+      cy = jailed ? y + h * .42 : y + h * .5;
+    } else if (i % 10 === 0) cy = y + h * .7;
+    else if (side === 'bottom') cy = y + h * .7;
+    else if (side === 'top') cy = y + h * .64;
+    else { cx = x + w * (side === 'left' ? .47 : .53); cy = y + h * .75; }
+    const per = i === G.jail && !jailed ? 1 : 3, rows = Math.ceil(ps.length / per);
+    if (rows > 1 && (side === 'left' || side === 'right') && i % 10) cy -= .1;
+    ps.forEach((p, n) => {
+      const r = Math.floor(n / per), inRow = Math.min(per, ps.length - r * per);
+      out[p] = [cx + (n % per - (inRow - 1) / 2) * gap, cy + (r - (rows - 1) / 2) * (per === 1 ? .22 : gap)];
+    });
+  }
+  return out;
+}
+
+function drawBoard(s) {
+  const moves = {};
+  if (s.g) for (const [i, , to] of s.g.m) moves[i] = to;
+  tiles.forEach((t, i) => {
+    const [own, level, mort] = s.tiles[i], b = G.board[i];
+    t.classList.toggle('mort', !!mort);
+    t.classList.toggle('focus', s.f.includes(i));
+    t.classList.toggle('moving', i in moves);
+    for (let p = 0; p < 6; p++) t.classList.toggle('s' + p, moves[i] === p);
+    t.to.className = 'to' + (i in moves ? ' s' + moves[i] : '');
+    t.to.textContent = i in moves ? 'to ' + who(moves[i]) : '';
+    t.own.className = 'own' + (own >= 0 ? ' on s' + own : '');
+    t.own.textContent = own >= 0 ? who(own) : '';
+    t.price.textContent = mort ? 'mortgaged' : b[1] === 'parking' && G.pot ? money(s.m) : caption(b);
+    if (t.bar) t.bar.replaceChildren(...(level === 5 ? [el('i', 'house hotel')] : Array.from({ length: level }, () => el('i', 'house'))));
+    t.title = b[0] + (own >= 0 ? ', owned by ' + who(own) : '') + (level === 5 ? ', hotel' : level ? ', houses: ' + level : '') + (mort ? ', mortgaged' : '');
+  });
+  const at = spots(s);
+  pieces.forEach((e, p) => {
+    e.style.display = at[p] ? '' : 'none';
+    e.classList.toggle('now', p === s.t);
+    if (at[p]) {
+      e.style.left = at[p][0] / FULL * 100 + '%';
+      e.style.top = at[p][1] / FULL * 100 + '%';
+    }
+  });
+}
+
+const PIPS = [[], [4], [0, 8], [0, 4, 8], [0, 2, 6, 8], [0, 2, 4, 6, 8], [0, 2, 3, 5, 6, 8]];
+function die(n) {
+  const d = el('div', 'die' + (n ? '' : ' blank'));
+  for (const c of PIPS[n]) {
+    const i = el('i');
+    i.style.gridArea = (Math.floor(c / 3) + 1) + ' / ' + (c % 3 + 1);
+    d.append(i);
+  }
+  return d;
+}
+function drawMiddle(s) {
+  const turn = $('turn');
+  turn.replaceChildren();
+  if (s.k === 'end') turn.append(el('strong', '', 'Game over'));
+  else turn.append(el('span', 'seat s' + s.t, who(s.t)), el('strong', '', "'s turn"));
+  turn.append(', roll ' + s.r);
+  $('pot').replaceChildren(...(G.pot ? ['Free Parking pot ', el('strong', '', money(s.m))] : []));
+  $('dice').replaceChildren(...(s.dice || [0, 0]).map(die));
+  $('dice').title = s.dice ? 'Dice: ' + s.dice.join(' + ') : 'Not rolled yet this turn';
+  document.querySelector('#words h1').textContent = s.w;
+  document.querySelector('#words p').textContent = s.n;
+  const rows = [];
+  if (s.g) {
+    const { m, c } = s.g;
+    const inIt = [...Array(P).keys()].filter(p => c[p] || m.some(v => v[1] === p || v[2] === p));
+    for (const p of inIt) {
+      const cell = (word, side, cash) => {
+        const e = el('span', 'part');
+        e.append(el('small', '', word + ' '));
+        const parts = m.filter(v => v[side] === p).map(v => {
+          const x = el('span', 'thing'), dot = el('i', 'dot');
+          if (v[0] < 40) dot.style.setProperty('--g', color(G.board[v[0]][2]));
+          x.append(dot, thing(v[0]));
+          if (inIt.length > 2) x.append(el('small', '', side === 1 ? ' to ' + who(v[2]) : ' from ' + who(v[1])));
+          return x;
+        });
+        if (cash > 0) parts.push(el('span', 'thing', money(cash)));
+        e.style.flexGrow = 1 + parts.length;
+        if (!parts.length) parts.push('nothing');
+        parts.forEach((x, i) => e.append(...(i ? [', ', x] : [x])));
+        return e;
+      };
+      const row = el('div');
+      row.append(el('span', 'seat s' + p, who(p)), cell('gives', 1, -c[p]), cell('gets', 2, c[p]));
+      rows.push(row);
+    }
+  }
+  $('deal').replaceChildren(...rows);
+}
+
+function change(now, was, show) {
+  const d = now - was;
+  return d ? el('small', d > 0 ? 'up' : 'down', (d > 0 ? '+' : '-') + show(Math.abs(d))) : '';
+}
+const odds = v => (v / 100).toFixed(2);
+function drawPlayers(s, b) {
+  const turn = s.k === 'end' || !s.a[s.t] ? -1 : s.t;
+  const boxes = Array.from({ length: P }, (_, p) => {
+    const box = el('div', 'player s' + p + (turn === p ? ' now' : '') + (s.a[p] ? '' : ' out'));
+    const head = el('div', 'head');
+    head.append(el('span', 'seat s' + p, who(p)));
+    if (s.k === 'end' && s.p === p) head.append(el('span', 'tag turn', 'winner'));
+    else if (turn === p) head.append(el('span', 'tag turn', 'turn'));
+    if (!s.a[p]) head.append(el('span', 'tag', 'bankrupt'));
+    if (s.j[p]) head.append(el('span', 'tag', 'in jail'));
+    const cards = s.h.filter(q => q === p).length;
+    if (cards) head.append(el('span', 'tag', cards > 1 ? '2 jail cards' : 'jail card'));
+    const figs = el('div', 'figs'), o = el('span'), c = el('span');
+    o.title = 'Odds of winning';
+    c.title = 'Cash';
+    o.append(el('b', '', odds(s.v[p]) + '%'), ' ', change(s.v[p], b.v[p], odds));
+    c.append(change(s.c[p], b.c[p], money), ' ', el('b', '', money(s.c[p])));
+    figs.append(o, c);
+    const deeds = el('div', 'deeds');
+    G.groups.forEach(([, name], g) => {
+      const all = G.board.flatMap((t, i) => t[2] === g ? [i] : []), mine = all.filter(i => s.tiles[i][0] === p);
+      if (!mine.length) return;
+      const full = mine.length === all.length, allMort = mine.length > 1 && mine.every(i => s.tiles[i][2]), set = el('div', 'set' + (full ? ' full' : ''));
+      set.style.setProperty('--g', color(g));
+      set.title = name + ', ' + mine.length + ' of ' + all.length;
+      if (full) set.append(el('u', '', 'Full set: '));
+      mine.forEach((i, n) => {
+        const [, level, mort] = s.tiles[i];
+        if (n) set.append(', ');
+        const e = el('span');
+        e.append(mort ? el('s', '', thing(i)) : thing(i));
+        if (mort && !allMort) e.append(' (mortgaged)');
+        if (level) e.append(el('span', level === 5 ? 'n h' : 'n', level === 5 ? 'hotel' : level));
+        set.append(e);
+      });
+      if (allMort) set.append(' (all mortgaged)');
+      deeds.append(set);
+    });
+    if (!deeds.children.length) deeds.append(el('span', 'none', 'No properties'));
+    box.append(head, figs, deeds);
+    return box;
+  });
+  $('players').replaceChildren(...Array.from({ length: COLS }, (_, c) => {
+    const col = el('div', 'col');
+    col.append(...boxes.filter((_, p) => p % COLS === c));
+    return col;
+  }));
+}
+
+const rows = S.map((s, i) => {
+  const li = el('li', (s.first ? 'first ' : '') + (s.p >= 0 ? 's' + s.p : ''));
+  const text = el('div', '', s.w);
+  const more = s.g ? commas(s.g.w) : s.n;
+  if (more) text.append(' ', el('span', '', more));
+  li.append(el('b', '', i + 1), el('i'), text);
+  li.onclick = () => { stop(); go(i); };
+  return li;
+});
+$('log').append(...rows);
+
+const NS = 'http://www.w3.org/2000/svg', svg = document.querySelector('#chart svg');
+const shape = (tag, at) => {
+  const e = document.createElementNS(NS, tag);
+  for (const k in at) e.setAttribute(k, at[k]);
+  svg.append(e);
+  return e;
+};
+const pad = { l: 36, r: 10, t: 6, b: 18 };
+let W = 0, H = 0, marker, dots, hover;
+const px = i => pad.l + (W - pad.l - pad.r) * i / (N - 1);
+const py = v => pad.t + (H - pad.t - pad.b) * (1 - v / 10000);
+function drawChart() {
+  W = $('chart').clientWidth; H = $('chart').clientHeight;
+  svg.replaceChildren();
+  for (const v of [0, 5000, 10000]) {
+    shape('line', { x1: pad.l, x2: W - pad.r, y1: py(v), y2: py(v), style: 'stroke:var(--line)' });
+    shape('text', { x: pad.l - 5, y: py(v) + 4, 'text-anchor': 'end' }).textContent = v / 100 + '%';
+  }
+  shape('text', { x: pad.l, y: H - 3 }).textContent = 'step 1';
+  shape('text', { x: W - pad.r, y: H - 3, 'text-anchor': 'end' }).textContent = 'step ' + N;
+  hover = shape('line', { y1: pad.t, y2: H - pad.b, style: 'stroke:var(--soft);display:none' });
+  for (let p = 0; p < P; p++) {
+    const d = S.map((s, i) => (i ? 'L' : 'M') + px(i).toFixed(1) + ' ' + py(s.v[p]).toFixed(1)).join('');
+    shape('path', { d, style: 'fill:none;stroke-width:2;stroke-linejoin:round;stroke:var(--p' + p + ')' });
+  }
+  marker = shape('line', { y1: pad.t, y2: H - pad.b, style: 'stroke:var(--ink);stroke-width:1.5' });
+  dots = Array.from({ length: P }, (_, p) => shape('circle', { r: 4, style: 'stroke:var(--middle);stroke-width:2;fill:var(--p' + p + ')' }));
+  mark();
+}
+function mark() {
+  marker.setAttribute('x1', px(at));
+  marker.setAttribute('x2', px(at));
+  dots.forEach((d, p) => { d.setAttribute('cx', px(at)); d.setAttribute('cy', py(S[at].v[p])); });
+}
+const under = e => {
+  const x = e.clientX - $('chart').getBoundingClientRect().left;
+  return Math.max(0, Math.min(N - 1, Math.round((x - pad.l) / (W - pad.l - pad.r) * (N - 1))));
+};
+$('chart').onpointerdown = e => { $('chart').setPointerCapture(e.pointerId); stop(); go(under(e)); };
+$('chart').onpointermove = e => {
+  const i = under(e), tip = $('tip');
+  if (e.buttons) go(i);
+  hover.style.display = '';
+  hover.setAttribute('x1', px(i));
+  hover.setAttribute('x2', px(i));
+  tip.replaceChildren(el('div', '', 'Step ' + (i + 1)), ...S[i].v.map((v, p) => {
+    const r = el('div', 's' + p);
+    r.append(el('i'), el('b', '', odds(v) + '%'), ' ', el('em', '', who(p)));
+    return r;
+  }));
+  tip.style.display = 'block';
+  const right = px(i) > W / 2;
+  tip.style.left = right ? 'auto' : px(i) + 10 + 'px';
+  tip.style.right = right ? W - px(i) + 10 + 'px' : 'auto';
+};
+$('chart').onpointerleave = () => { $('tip').style.display = 'none'; hover.style.display = 'none'; };
+for (let p = 0; p < P; p++) {
+  const e = el('span', 's' + p);
+  e.append(el('i'), who(p));
+  $('legend').append(e);
+}
+
+let at = 0, timer = 0, saving = 0;
+const find = f => { for (let i = at + 1; i < N; i++) if (f(S[i])) return i; return -1; };
+function go(i) {
+  rows[at].classList.remove('on');
+  at = Math.max(0, Math.min(N - 1, i));
+  const s = S[at];
+  drawBoard(s);
+  drawMiddle(s);
+  drawPlayers(s, S[at ? at - 1 : 0]);
+  drawChart();
+  const row = rows[at], log = $('log');
+  row.classList.add('on');
+  log.scrollTop = row.offsetTop - log.clientHeight / 2 + row.offsetHeight / 2;
+  $('slider').value = at + 1;
+  $('count').textContent = 'Step ' + (at + 1) + ' of ' + N;
+  $('back').disabled = at === 0;
+  $('next').disabled = at === N - 1;
+  $('nturn').disabled = find(s => s.first) < 0;
+  $('ndeal').disabled = find(s => s.k === 'deal') < 0;
+  clearTimeout(saving);
+  saving = setTimeout(() => history.replaceState(null, '', '#step=' + (at + 1)), 300);
+}
+function stop() {
+  clearInterval(timer);
+  timer = 0;
+  $('play').textContent = 'Play';
+}
+function start() {
+  clearInterval(timer);
+  timer = setInterval(() => at < N - 1 ? go(at + 1) : stop(), +$('speed').value);
+  $('play').textContent = 'Pause';
+}
+const press = {
+  back: () => { stop(); go(at - 1); },
+  next: () => { stop(); go(at + 1); },
+  nturn: () => { stop(); const i = find(s => s.first); if (i > 0) go(i); },
+  ndeal: () => { stop(); const i = find(s => s.k === 'deal'); if (i > 0) go(i); },
+  play: () => { if (timer) return stop(); if (at === N - 1) go(0); start(); },
+};
+for (const id in press) $(id).onclick = e => { press[id](); if (e.detail) e.currentTarget.blur(); };
+$('speed').onchange = e => { if (timer) start(); e.target.blur(); };
+$('slider').max = N;
+$('slider').oninput = e => { stop(); go(e.target.value - 1); };
+const KEYS = { ArrowLeft: 'back', ArrowRight: 'next', ' ': 'play', t: 'nturn', d: 'ndeal' };
+addEventListener('keydown', e => {
+  const id = KEYS[e.key];
+  if (!id || e.metaKey || e.ctrlKey || e.altKey || e.target.tagName === 'SELECT') return;
+  if (e.key === ' ' && e.target.tagName === 'BUTTON') return;
+  e.preventDefault();
+  press[id]();
+});
+const asked = () => { const m = /^#step=(\d+)$/.exec(location.hash); return m ? m[1] - 1 : 0; };
+addEventListener('hashchange', () => { stop(); go(asked()); });
+new ResizeObserver(drawChart).observe($('chart'));
+
+$('players').classList.toggle('narrow', COLS === 3);
+$('players').style.setProperty('--least', P > 2 ? '21vh' : '30vh');
+go(asked());
+</script>
+</body>
+</html>

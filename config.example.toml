@@ -25,14 +25,10 @@ hotels = 12
 max_rolls = 600
 
 [trade]
-# what can change hands. "loan" is IOUs between players, not official
-allow = ["property", "cash", "jail_card", "loan"]
+# what can change hands. No free passes
+allow = ["property", "cash", "jail_card"]
 # most players in one deal
 max_players = 6
 # trade on other players' turns too
 anyone_can_offer = true
 offers_per_turn = 2
-# paid back on each loan every time the borrower passes GO
-loan_payment = 200
-# most a player can owe
-loan_limit = 1000

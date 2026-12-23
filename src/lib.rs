@@ -16,3 +16,4 @@ pub mod state;
 mod tests;
 pub mod trade;
 pub mod train;
+pub mod view;

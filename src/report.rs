@@ -5,7 +5,7 @@ use crate::options::Act;
 use crate::rng::Rng;
 use crate::rules::{Kind, Rules, SPACES};
 use crate::state::{DRAW, MAXP, NONE, State};
-use crate::trade::{CARD0, bits};
+use crate::trade::{CARD0, bits, name};
 use crate::train::spread;
 use std::sync::Arc;
 
@@ -26,14 +26,13 @@ struct Seen {
     deals: f64,
     set_deals: f64,
     big_deals: f64,
-    loans: f64,
     assets: f64,
     first_set: Vec<u32>,
     prices: Vec<(usize, f64)>,
     busts: f64,
 }
 
-fn table(r: &Rules, net: &Arc<Net>, seed: u64) -> (Vec<Agent>, Rng) {
+pub(crate) fn table(r: &Rules, net: &Arc<Net>, seed: u64) -> (Vec<Agent>, Rng) {
     let mut rng = Rng::new(seed);
     let a = (0..r.players).map(|p| Agent::new(Brain::Net(net.clone()), p, 0.0, Rng::new(rng.next()))).collect();
     (a, Rng::new(rng.next()))
@@ -101,7 +100,6 @@ fn one(r: &Rules, net: &Arc<Net>, seed: u64) -> Seen {
             });
             x.set_deals += made as u8 as f64;
             x.big_deals += (d.members().count_ones() > 2) as u8 as f64;
-            x.loans += d.loan.is_some() as u8 as f64;
             x.assets += d.moves.count_ones() as f64;
         }
         Event::Broke => x.busts += 1.0,
@@ -143,7 +141,6 @@ fn add(a: &mut Seen, b: Seen) {
     f(&mut a.deals, b.deals);
     f(&mut a.set_deals, b.set_deals);
     f(&mut a.big_deals, b.big_deals);
-    f(&mut a.loans, b.loans);
     f(&mut a.assets, b.assets);
     f(&mut a.busts, b.busts);
     for i in 0..MAXP {
@@ -207,7 +204,7 @@ pub fn report(r: &Rules, net: &Arc<Net>, games: usize, threads: usize, seed: u64
     println!("\n## Jail\npays to leave: {:.0}% when the board is safe, {:.0}% when opponents have 3+ streets at 3 houses", pct(x.jail[0][0], x.jail[0][1]), pct(x.jail[1][0], x.jail[1][1]));
     println!("\n## Trading, per game");
     println!("{:.1} offers, {:.1} counters, {:.1} deals", x.offers / n, x.counters / n, x.deals / n);
-    println!("{:.1} completed a set, {:.1} had 3+ players, {:.1} had a loan, {:.1} deeds and cards per deal", x.set_deals / n, x.big_deals / n, x.loans / n, x.assets / x.deals.max(1.0));
+    println!("{:.1} completed a set, {:.1} had 3+ players, {:.1} deeds and cards per deal", x.set_deals / n, x.big_deals / n, x.assets / x.deals.max(1.0));
     let mut st: Vec<(f32, usize)> = net.styles.iter().copied().zip(0..).collect();
     st.sort_by(|a, b| b.0.total_cmp(&a.0));
     println!("haggling styles that won out, for 2 player deals:");
@@ -223,25 +220,28 @@ pub fn watch(r: &Rules, net: &Arc<Net>, seed: u64) {
         let v: Vec<String> = value(net, r, s)[..r.players].iter().map(|v| format!("{:.2}", v * 100.0)).collect();
         format!("[{}]", v.join(" "))
     };
-    let mut log = |s: &State, p: usize, e: Event| match e {
-        Event::Choice(o, i) => {
-            let quiet = matches!(o[i].act, Act::Hold | Act::PassBid(_)) || (o.len() == 1);
-            if !quiet {
-                println!("     P{p} {}  {}", o[i].act.describe(r), odds(&o[i].state));
+    let mut log = |s: &State, p: usize, e: Event| {
+        let who = name(p);
+        match e {
+            Event::Choice(o, i) => {
+                let quiet = matches!(o[i].act, Act::Hold | Act::PassBid(_)) || (o.len() == 1);
+                if !quiet {
+                    println!("     {who} {}  {}", o[i].act.describe(r), odds(&o[i].state));
+                }
             }
+            Event::Rolled(a, b) => println!("{:>4} {who} rolls {a}+{b}   cash {:?}", s.rolls, &s.cash[..r.players]),
+            Event::Landed(sp) => println!("     {who} on {}", r.board[sp].name),
+            Event::Paid(x, to) => println!("     {who} pays ${x}{}", if (to as usize) < MAXP { format!(" to {}", name(to as usize)) } else { String::new() }),
+            Event::Offer(d) => println!("  ?  {who} offers: {}", d.describe(r)),
+            Event::Countered(d) => println!("  ?  {who} counters: {}", d.describe(r)),
+            Event::Refused => println!("  x  {who} refuses"),
+            Event::Deal(d) => println!("  =  deal: {}  {}", d.describe(r), odds(s)),
+            Event::Broke => println!("     {who} is bankrupt"),
         }
-        Event::Rolled(a, b) => println!("{:>4} P{p} rolls {a}+{b}   cash {:?}", s.rolls, &s.cash[..r.players]),
-        Event::Landed(sp) => println!("     P{p} on {}", r.board[sp].name),
-        Event::Paid(x, to) => println!("     P{p} pays ${x}{}", if (to as usize) < MAXP { format!(" to P{to}") } else { String::new() }),
-        Event::Offer(d) => println!("  ?  P{p} offers: {}", d.describe(r)),
-        Event::Countered(d) => println!("  ?  P{p} counters: {}", d.describe(r)),
-        Event::Refused => println!("  x  P{p} refuses"),
-        Event::Deal(d) => println!("  =  deal: {}  {}", d.describe(r), odds(s)),
-        Event::Broke => println!("     P{p} is bankrupt"),
     };
     let mut g = Game::new(r, agents, rng);
     g.on_event = Some(&mut log);
     let w = g.play();
     drop(g);
-    if w == DRAW { println!("draw") } else { println!("P{w} wins") }
+    if w == DRAW { println!("draw") } else { println!("{} wins", name(w as usize)) }
 }

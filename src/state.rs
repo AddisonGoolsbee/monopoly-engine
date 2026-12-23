@@ -29,8 +29,6 @@ pub struct State {
     pub level: [u8; SPACES],
     pub mort: [bool; SPACES],
     pub pot: i32,
-    /// `owes[a][b]` is what `a` still has to pay `b` on loans.
-    pub owes: [[u16; MAXP]; MAXP],
     pub houses: i8,
     pub hotels: i8,
     pub rolls: u32,
@@ -52,7 +50,6 @@ impl State {
             level: [0; SPACES],
             mort: [false; SPACES],
             pot: 0,
-            owes: [[0; MAXP]; MAXP],
             houses: r.houses,
             hotels: r.hotels,
             rolls: 0,
@@ -116,10 +113,6 @@ impl State {
             Kind::Utility => s.rent[held - 1] * dice,
             _ => 0,
         }
-    }
-
-    pub fn owed_by(&self, p: usize) -> i32 {
-        self.owes[p].iter().map(|&x| x as i32).sum()
     }
 
     /// Cash plus everything the bank would hand over right now.
@@ -278,13 +271,6 @@ impl State {
         for c in &mut self.jail_cards {
             if *c == p as u8 {
                 *c = heir;
-            }
-        }
-        self.owes[p] = [0; MAXP];
-        for q in 0..MAXP {
-            let due = std::mem::take(&mut self.owes[q][p]);
-            if heir != NONE && heir as usize != q {
-                self.owes[q][heir as usize] += due;
             }
         }
     }

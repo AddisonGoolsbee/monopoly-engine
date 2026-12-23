@@ -4,19 +4,17 @@ use crate::game::Game;
 use crate::net::{Net, PARAMS};
 use crate::options::{self, Act};
 use crate::rng::Rng;
-use crate::rules::{Rules, TradeItem};
+use crate::rules::Rules;
 use crate::search::{Ask, Book, best_offer};
 use crate::state::{Debt, NONE, State};
-use crate::trade::{Deal, Loan, seats, tradeable};
+use crate::trade::{Deal, seats, tradeable};
 use std::sync::Arc;
 
 fn house() -> Rules {
     Rules::load("config.example.toml").unwrap()
 }
 fn official() -> Rules {
-    let mut r = Rules { land_on_go: 200, free_parking_pot: false, auction: true, actions_before_roll: false, ..house() };
-    r.trade.allow.retain(|&x| x != TradeItem::Loan);
-    r
+    Rules { land_on_go: 200, free_parking_pot: false, auction: true, actions_before_roll: false, ..house() }
 }
 fn give(r: &Rules, s: &mut State, p: usize, group: &str) {
     let g = r.group_names.iter().position(|n| n == group).unwrap();
@@ -139,8 +137,6 @@ fn trades_respect_bans() {
     assert!(swap.pay(1, 0, 1501).apply(&r, &s).is_none());
     assert!(!Deal::EMPTY.send(3, 0, 1).legal(&r, &s), "built group");
     assert!(!Deal::EMPTY.pay(0, 1, 50).legal(&r, &s), "a gift is not a deal");
-    let iou = Deal { loan: Some(Loan { from: 1, to: 0, amount: 100 }), ..swap };
-    assert!(iou.legal(&house(), &s) && !iou.legal(&r, &s), "loans are a house rule");
     let bad = std::fs::read_to_string("config.example.toml").unwrap().replace("\"jail_card\"", "\"rent_pass\"");
     let dir = std::env::temp_dir().join("monopoly-engine-test");
     std::fs::create_dir_all(dir.join("rules")).unwrap();
@@ -167,30 +163,6 @@ fn three_way_deal_moves_everything_at_once() {
     assert!(!d.legal(&two, &s));
 }
 
-#[test]
-fn loans_get_paid_at_go() {
-    let r = house();
-    let agents = (0..4).map(|p| Agent::new(Brain::Bot, p, 0.0, Rng::new(p as u64))).collect();
-    let mut g = Game::new(&r, agents, Rng::new(1));
-    let d = Deal { loan: Some(Loan { from: 0, to: 1, amount: 300 }), ..Deal::EMPTY.pay(1, 0, 250) };
-    g.s = d.apply(&r, &g.s).unwrap();
-    assert_eq!((g.s.cash[0], g.s.cash[1], g.s.owed_by(0)), (1750, 1250, 300));
-    for (cash, lender, owed) in [(1750, 1450, 100), (1850, 1550, 0), (2050, 1550, 0)] {
-        g.s.pos[0] = 38;
-        g.advance(0, 3);
-        assert_eq!((g.s.cash[0], g.s.cash[1], g.s.owed_by(0)), (cash, lender, owed));
-    }
-    let big = Deal { loan: Some(Loan { from: 0, to: 1, amount: r.trade.loan_limit + 5 }), ..Deal::EMPTY };
-    assert!(big.apply(&r, &g.s).is_none());
-    // Going broke cancels what you owe. What you're owed goes to whoever broke you.
-    g.s.owes[0][1] = 80;
-    g.s.owes[2][0] = 90;
-    g.s.cash[0] = 0;
-    g.s.debt = Debt { who: 0, to: 3, amount: 500 };
-    g.s.settle(&r);
-    assert_eq!((g.s.owed_by(0), g.s.owes[2][3]), (0, 90));
-}
-
 /// Three players each hold what the next one needs, and the fourth is ahead.
 fn triangle(r: &Rules) -> State {
     let mut s = State::new(r, 0);
@@ -214,7 +186,7 @@ fn search_finds_deals_that_pay_everyone() {
     let mut found = 0;
     for me in 0..3 {
         let ask = Ask { net: &net, r: &r, s: &s, me, share: 0.5, with: 0b1111 };
-        let Some(d) = best_offer(&ask, &mut Book::default(), &mut Rng::new(1)) else { continue };
+        let Some(d) = best_offer(&ask, &mut Book::default()) else { continue };
         println!("P{me}: {}", d.describe(&r));
         assert!(d.legal(&r, &s), "{}", d.describe(&r));
         let after = value(&net, &r, &d.apply(&r, &s).unwrap());
@@ -279,6 +251,7 @@ fn gradients_match_finite_differences() {
     let y = [0.2, 0.5, 0.3, 0.0, 0.0, 0.0];
     let mut g = vec![0.0; PARAMS];
     net.backward(&f, &y, &mut g);
+    Net::finish(&mut g);
     let mut idx: Vec<usize> = (0..PARAMS).collect();
     idx.sort_by(|a, b| g[*b].abs().total_cmp(&g[*a].abs()));
     let mut junk = vec![0.0; PARAMS];
@@ -286,8 +259,10 @@ fn gradients_match_finite_differences() {
         let w = net.w[i];
         let h = 2e-3;
         net.w[i] = w + h;
+        net.refresh();
         let up = net.backward(&f, &y, &mut junk);
         net.w[i] = w - h;
+        net.refresh();
         let down = net.backward(&f, &y, &mut junk);
         net.w[i] = w;
         let num = (up - down) / (2.0 * h);

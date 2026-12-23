@@ -13,7 +13,7 @@ use crate::rng::Rng;
 use crate::state::MAXP;
 use std::io::{Read, Write};
 
-pub const H1: usize = 64;
+pub const H1: usize = 32;
 pub const H2: usize = 32;
 const W1: usize = 0;
 const W2: usize = INPUTS * H1;
@@ -73,6 +73,21 @@ fn mix<const N: usize>(y: &mut [f32; N], n: usize, w: &[f32], pick: impl Fn(usiz
         }
         k += 1;
     }
+}
+
+#[inline(always)]
+fn dot<const N: usize>(a: &[f32; N], b: &[f32; N]) -> f32 {
+    let mut l = [0.0f32; 16];
+    for (a, b) in a.as_chunks::<16>().0.iter().zip(b.as_chunks::<16>().0) {
+        for j in 0..16 {
+            l[j] = a[j].mul_add(b[j], l[j]);
+        }
+    }
+    let mut m = [0.0f32; 4];
+    for j in 0..16 {
+        m[j % 4] += l[j];
+    }
+    m[0] + m[1] + m[2] + m[3]
 }
 
 fn softmax(mut z: [f32; MAXP]) -> [f32; MAXP] {
@@ -205,60 +220,99 @@ impl Net {
     }
 
     /// Adds the cross entropy gradient for one sample. Returns the loss.
+    /// Call `finish` on `grad` once the batch is done.
     pub fn backward(&self, f: &Features, target: &[f32; MAXP], grad: &mut [f32]) -> f32 {
-        let c = self.forward(f);
+        let mut h1 = [[0.0f32; H1]; MAXP];
+        let mut sum = [0.0f32; H1];
+        for i in 0..MAXP {
+            if f.alive[i] {
+                h1[i] = self.first(&f.of[i]);
+                for k in 0..H1 {
+                    sum[k] += h1[i][k];
+                }
+            }
+        }
+        let rest = &self.w[W2 + H1 * H2..B2];
+        let out: &[f32; H2] = self.w[W3..].try_into().unwrap();
+        let mut base: [f32; H2] = self.w[B2..W3].try_into().unwrap();
+        mix(&mut base, H1, rest, |k| (k, sum[k]));
+        let mut h2 = [base; MAXP];
+        let mut z = [f32::NEG_INFINITY; MAXP];
+        for i in 0..MAXP {
+            if f.alive[i] {
+                mix(&mut h2[i], H1, &self.gap, |k| (k, h1[i][k]));
+                h2[i] = h2[i].map(|x| x.max(0.0));
+                z[i] = dot(&h2[i], out);
+            }
+        }
+        let p = softmax(z);
         let mut loss = 0.0;
-        let mut d1 = [[0.0f32; H1]; MAXP];
+        let mut d2 = [[0.0f32; H2]; MAXP];
+        let mut all = [0.0f32; H2];
         for i in 0..MAXP {
             if !f.alive[i] {
                 continue;
             }
             if target[i] > 0.0 {
-                loss -= target[i] * c.p[i].max(1e-9).ln();
+                loss -= target[i] * p[i].max(1e-9).ln();
             }
-            let dz = c.p[i] - target[i];
-            axpy(&mut grad[W3..], dz, &c.h2[i]);
-            let mut d2 = [0.0; H2];
+            let dz = p[i] - target[i];
             for k in 0..H2 {
-                if c.h2[i][k] > 0.0 {
-                    d2[k] = dz * self.w[W3 + k];
-                }
+                grad[W3 + k] += dz * h2[i][k];
+                d2[i][k] = if h2[i][k] > 0.0 { dz * out[k] } else { 0.0 };
+                all[k] += d2[i][k];
             }
-            axpy(&mut grad[B2..W3], 1.0, &d2);
-            for k in 0..2 * H1 {
-                let at = W2 + k * H2;
-                let x = c.ctx[i][k];
-                if x != 0.0 {
-                    axpy(&mut grad[at..at + H2], x, &d2);
-                }
-                let d: f32 = d2.iter().zip(&self.w[at..at + H2]).map(|(a, b)| a * b).sum();
-                if k < H1 {
-                    d1[i][k] += d;
-                } else {
-                    for j in 0..MAXP {
-                        if j != i && f.alive[j] {
-                            d1[j][k - H1] += d;
-                        }
-                    }
-                }
+        }
+        for k in 0..H2 {
+            grad[B2 + k] += all[k];
+        }
+        let (first, second) = grad.split_at_mut(W2);
+        let (own_g, rest_g) = second[..2 * H1 * H2].split_at_mut(H1 * H2);
+        let mut shared = [0.0f32; H1];
+        for k in 0..H1 {
+            let at = k * H2..(k + 1) * H2;
+            shared[k] = dot(rest[at.clone()].try_into().unwrap(), &all);
+            let g: &mut [f32; H2] = (&mut rest_g[at]).try_into().unwrap();
+            for j in 0..H2 {
+                g[j] = all[j].mul_add(sum[k], g[j]);
             }
         }
         for i in 0..MAXP {
             if !f.alive[i] {
                 continue;
             }
+            let mut d1 = [0.0f32; H1];
             for k in 0..H1 {
-                if c.h1[i][k] <= 0.0 {
-                    d1[i][k] = 0.0;
+                let x = h1[i][k];
+                if x > 0.0 {
+                    let at = k * H2..(k + 1) * H2;
+                    d1[k] = shared[k] + dot(self.gap[at.clone()].try_into().unwrap(), &d2[i]);
+                    let g: &mut [f32; H2] = (&mut own_g[at]).try_into().unwrap();
+                    for j in 0..H2 {
+                        g[j] = d2[i][j].mul_add(x, g[j]);
+                    }
                 }
             }
             let a = &f.of[i];
             for k in 0..a.n {
                 let at = a.at[k] as usize * H1;
-                axpy(&mut grad[at..at + H1], a.val[k], &d1[i]);
+                let g: &mut [f32; H1] = (&mut first[at..at + H1]).try_into().unwrap();
+                let v = a.val[k];
+                for j in 0..H1 {
+                    g[j] = d1[j].mul_add(v, g[j]);
+                }
             }
         }
         loss
+    }
+
+    /// `backward` stores the "rest" gradient as sum * d2, still counting the
+    /// player itself. This takes that part out, once for a whole batch.
+    pub fn finish(grad: &mut [f32]) {
+        let (own, rest) = grad[W2..B2].split_at_mut(H1 * H2);
+        for (r, o) in rest.iter_mut().zip(own) {
+            *r -= *o;
+        }
     }
 
     pub fn save(&self, path: &str) -> std::io::Result<()> {
@@ -311,10 +365,10 @@ impl Adam {
         let (b1, b2) = (0.9f32, 0.999f32);
         let c1 = 1.0 - b1.powi(self.t);
         let c2 = 1.0 - b2.powi(self.t);
-        for i in 0..w.len() {
-            self.m[i] = b1 * self.m[i] + (1.0 - b1) * g[i];
-            self.v[i] = b2 * self.v[i] + (1.0 - b2) * g[i] * g[i];
-            w[i] -= lr * (self.m[i] / c1) / ((self.v[i] / c2).sqrt() + 1e-8);
+        for (((w, g), m), v) in w.iter_mut().zip(g).zip(&mut self.m).zip(&mut self.v) {
+            *m = b1 * *m + (1.0 - b1) * g;
+            *v = b2 * *v + (1.0 - b2) * g * g;
+            *w -= lr * (*m / c1) / ((*v / c2).sqrt() + 1e-8);
         }
     }
 }

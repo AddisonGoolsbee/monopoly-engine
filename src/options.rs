@@ -76,6 +76,7 @@ pub fn manage(r: &Rules, s: &State, p: usize, before_roll: bool, out: &mut Vec<O
                 }
             }
             let mut n = 0;
+            let mut most = None;
             while let Some(sp) = t.build_spot(r, p, g) {
                 t.build(r, sp);
                 n += 1;
@@ -83,9 +84,20 @@ pub fn manage(r: &Rules, s: &State, p: usize, before_roll: bool, out: &mut Vec<O
                 if paid.cash[p] < 0 && !paid.raise_cash(r, p, 0, Some(g)) {
                     break;
                 }
-                if paid.houses >= 0 {
-                    add(Act::Build { group: g, houses: n }, paid);
+                if paid.houses < 0 {
+                    continue;
                 }
+                // One house, full rounds, and as many as they can afford.
+                let build = (Act::Build { group: g, houses: n }, paid);
+                if n == 1 || n % r.groups[g].len() == 0 {
+                    add(build.0, build.1);
+                    most = None;
+                } else {
+                    most = Some(build);
+                }
+            }
+            if let Some((act, state)) = most {
+                add(act, state);
             }
             let mut t = *s;
             let mut n = 0;

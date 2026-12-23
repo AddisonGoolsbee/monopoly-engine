@@ -5,7 +5,7 @@ use crate::net::{Adam, Net, PARAMS};
 use crate::rng::Rng;
 use crate::rules::Rules;
 use crate::state::{DRAW, MAXP, State};
-use std::sync::Arc;
+use std::sync::{Arc, Barrier, Mutex, RwLock};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
@@ -63,7 +63,7 @@ struct Played {
     draw: bool,
 }
 
-fn self_play(r: &Rules, net: &Arc<Net>, old: &[Arc<Net>], o: &Opts, explore: f32, seed: u64) -> Played {
+fn self_play(r: &Rules, net: &Arc<Net>, old: &[Arc<Net>], o: &Opts, lambda: f32, explore: f32, seed: u64) -> Played {
     let mut rng = Rng::new(seed);
     let guest = (!old.is_empty() && rng.unit() < 0.2).then(|| (rng.below(r.players), old[rng.below(old.len())].clone()));
     let agents = (0..r.players)
@@ -85,7 +85,7 @@ fn self_play(r: &Rules, net: &Arc<Net>, old: &[Arc<Net>], o: &Opts, explore: f32
     let mut ahead = last;
     for s in trail.into_iter().rev() {
         for i in 0..MAXP {
-            y[i] = (1.0 - o.lambda) * ahead[i] + o.lambda * y[i];
+            y[i] = (1.0 - lambda) * ahead[i] + lambda * y[i];
         }
         ahead = value(net, r, &s);
         if rng.unit() < o.keep {
@@ -101,42 +101,71 @@ fn self_play(r: &Rules, net: &Arc<Net>, old: &[Arc<Net>], o: &Opts, explore: f32
     Played { samples, seats, rolls: g.s.rolls, deals: g.tally.deals, draw: g.s.winner == DRAW }
 }
 
-fn learn(r: &Rules, net: &mut Net, adam: &mut Adam, batch: &[&Sample], threads: usize, lr: f32) -> f32 {
-    let size = batch.len().div_ceil(threads);
-    let w = &*net;
-    let parts: Vec<(Vec<f32>, f32)> = std::thread::scope(|s| {
-        let hs: Vec<_> = batch
-            .chunks(size)
-            .map(|c| {
-                s.spawn(move || {
-                    let mut g = vec![0.0; PARAMS];
-                    let mut f = Features::default();
-                    let mut loss = 0.0;
-                    for x in c {
-                        extract(r, &x.s, &mut f);
-                        loss += w.backward(&f, &x.y, &mut g);
-                    }
-                    (g, loss)
-                })
-            })
-            .collect();
-        hs.into_iter().map(|h| h.join().unwrap()).collect()
-    });
-    let mut g = vec![0.0; PARAMS];
+/// Samples a thread takes at a time. Small, so slow cores don't hold up the rest.
+const CHUNK: usize = 32;
+
+/// Runs `steps` updates on random batches from `pool`. Returns the mean loss.
+fn learn(r: &Rules, net: &mut Net, avg: &mut Net, adam: &mut Adam, pool: &[Sample], rng: &mut Rng, steps: usize, threads: usize, lr: f32) -> f32 {
+    let size = 1024;
+    let picks: Vec<u32> = (0..steps * size).map(|_| rng.below(pool.len()) as u32).collect();
+    let shared = RwLock::new(net);
+    let grads: Vec<Mutex<(Vec<f32>, f32)>> = (0..threads).map(|_| Mutex::new((vec![0.0; PARAMS], 0.0))).collect();
+    let next = AtomicUsize::new(0);
+    let gate = Barrier::new(threads);
     let mut loss = 0.0;
-    for (pg, l) in parts {
-        for (a, b) in g.iter_mut().zip(&pg) {
-            *a += b;
+    let work = |t: usize, batch: &[u32]| {
+        let w = shared.read().unwrap();
+        let mut mine = grads[t].lock().unwrap();
+        let (g, loss) = &mut *mine;
+        let mut f = Features::default();
+        loop {
+            let at = next.fetch_add(CHUNK, Ordering::Relaxed);
+            if at >= size {
+                return;
+            }
+            for &i in &batch[at..at + CHUNK] {
+                let x = &pool[i as usize];
+                extract(r, &x.s, &mut f);
+                *loss += w.backward(&f, &x.y, g);
+            }
         }
-        loss += l;
-    }
-    let k = 1.0 / batch.len() as f32;
-    for x in &mut g {
-        *x *= k;
-    }
-    adam.step(&mut net.w, &g, lr);
-    net.refresh();
-    loss * k
+    };
+    std::thread::scope(|scope| {
+        for t in 1..threads {
+            let (work, gate, picks) = (&work, &gate, &picks);
+            scope.spawn(move || {
+                for batch in picks.chunks_exact(size) {
+                    gate.wait();
+                    work(t, batch);
+                    gate.wait();
+                }
+            });
+        }
+        let mut sum = vec![0.0; PARAMS];
+        for batch in picks.chunks_exact(size) {
+            next.store(0, Ordering::Relaxed);
+            gate.wait();
+            work(0, batch);
+            gate.wait();
+            sum.fill(0.0);
+            for g in &grads {
+                let mut g = g.lock().unwrap();
+                for (a, b) in sum.iter_mut().zip(&mut g.0) {
+                    *a += *b / size as f32;
+                    *b = 0.0;
+                }
+                loss += std::mem::take(&mut g.1) / size as f32;
+            }
+            let mut w = shared.write().unwrap();
+            Net::finish(&mut sum);
+            adam.step(&mut w.w, &sum, lr);
+            w.refresh();
+            for (a, w) in avg.w.iter_mut().zip(&w.w) {
+                *a += (w - *a) * 0.004;
+            }
+        }
+    });
+    loss / steps as f32
 }
 
 /// Win rate of one seat of `a` against a table of `b`. Fair share is 1/players.
@@ -159,49 +188,54 @@ pub fn duel(r: &Rules, a: &Brain, b: &Brain, games: usize, threads: usize, seed:
 
 pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
     let tables: Vec<Rules> = o.tables.iter().map(|&n| r.seat(n)).collect();
+    let fresh_start = start.is_none();
     let mut net = start.unwrap_or_else(|| Net::new(o.seed));
     net.rules = r.id;
     let mut adam = Adam::default();
+    // The average of recent weights plays. It's steadier than the latest ones.
+    let mut avg = net.clone();
     let mut rng = Rng::new(o.seed ^ 0xABCD);
     let mut pool: Vec<Sample> = vec![];
     let cap = 400_000;
     let mut write = 0;
-    let mut old: Vec<Arc<Net>> = vec![];
+    let mut old: Vec<Arc<Net>> = if fresh_start { vec![] } else { vec![Arc::new(net.clone())] };
     let mut past: Vec<(f32, Arc<Net>)> = vec![];
     let begin = Instant::now();
     let mut report = 0.0;
     let mut iter = 0;
-    println!("{:>6} {:>9} {:>7} {:>6} {:>6} {:>6} {:>6}  (fair {:.0}%)", "min", "games", "games/s", "loss", "rolls", "deals", "draw%", 100.0 / r.players as f32);
+    println!("{:>6} {:>9} {:>7} {:>6} {:>6} {:>6} {:>6} {:>6}  (fair {:.0}%)", "min", "games", "games/s", "study", "loss", "rolls", "deals", "draw%", 100.0 / r.players as f32);
     loop {
         let t = begin.elapsed().as_secs_f32() / 60.0;
         let done = (t / o.minutes).min(1.0);
         if t >= report || done >= 1.0 {
-            let now = Arc::new(net.clone());
+            let now = Arc::new(avg.clone());
             let brain = Brain::Net(now.clone());
-            let (p, e) = duel(r, &brain, &Brain::Bot, 400, o.threads, 99);
-            print!("{t:>6.1} {:>9}  vs bot {:.1}% +-{:.1}", net.games, p * 100.0, e * 100.0);
+            let (p, e) = duel(r, &Brain::Bot, &brain, 400, o.threads, 99);
+            print!("{t:>6.1} {:>9}  a bot wins {:.1}% +-{:.1}", net.games, p * 100.0, e * 100.0);
             if let Some((then, n)) = past.iter().rev().find(|x| x.0 <= t / 2.0) {
                 let (p, e) = duel(r, &brain, &Brain::Net(Arc::clone(n)), 600, o.threads, 99);
                 print!("  vs itself at {then:.1} min {:.1}% +-{:.1}", p * 100.0, e * 100.0);
             }
             println!();
             past.push((t, now));
-            net.save(&o.out).unwrap();
+            avg.save(&o.out).unwrap();
             report = if t < 1.0 { t + 0.5 } else { t + (o.minutes / 15.0).max(1.0) };
         }
         if done >= 1.0 {
-            return net;
+            return avg;
         }
         let anneal = 1.0 - done;
         let explore = o.explore * (0.15 + 0.85 * anneal);
-        let shared = Arc::new(net.clone());
+        let shared = Arc::new(avg.clone());
         if iter % 40 == 39 {
             old.push(shared.clone());
         }
+        // A net that knows nothing learns faster from who won than from its own guesses.
+        let lambda = if fresh_start { o.lambda + (1.0 - o.lambda) * (1.0 - done / 0.3).max(0.0) } else { o.lambda };
         let seed = rng.next();
         let clock = Instant::now();
-        let played = spread(o.threads, o.games, |i| self_play(&tables[i % tables.len()], &shared, &old, o, explore, seed.wrapping_add(i as u64)));
-        let speed = o.games as f32 / clock.elapsed().as_secs_f32();
+        let played = spread(o.threads, o.games, |i| self_play(&tables[i % tables.len()], &shared, &old, o, lambda, explore, seed.wrapping_add(i as u64)));
+        let play = clock.elapsed().as_secs_f32();
         net.games += o.games as u64;
         let n = o.games as f32;
         let rolls = played.iter().map(|p| p.rolls as f32).sum::<f32>() / n;
@@ -218,16 +252,16 @@ pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
                 write = (write + 1) % cap;
             }
         }
-        let size = 1024;
-        let steps = ((fresh as f32 * o.passes) as usize / size).max(1);
-        let mut loss = 0.0;
-        for _ in 0..steps {
-            let batch: Vec<&Sample> = (0..size).map(|_| &pool[rng.below(pool.len())]).collect();
-            loss += learn(r, &mut net, &mut adam, &batch, o.threads, o.lr * (0.05 + 0.95 * anneal));
-        }
+        let steps = ((fresh as f32 * o.passes) as usize / 1024).max(1);
+        let clock = Instant::now();
+        let loss = learn(r, &mut net, &mut avg, &mut adam, &pool, &mut rng, steps, o.threads, o.lr * (0.05 + 0.95 * anneal));
+        let study = clock.elapsed().as_secs_f32();
+        net.refresh();
+        avg.refresh();
+        (avg.games, avg.styles) = (net.games, net.styles);
         iter += 1;
         if iter % 10 == 0 {
-            println!("{:>6.1} {:>9} {speed:>7.0} {:>6.3} {rolls:>6.0} {deals:>6.1} {draws:>6.1}", begin.elapsed().as_secs_f32() / 60.0, net.games, loss / steps as f32);
+            println!("{:>6.1} {:>9} {:>7.0} {study:>6.2} {loss:>6.3} {rolls:>6.0} {deals:>6.1} {draws:>6.1}", begin.elapsed().as_secs_f32() / 60.0, net.games, o.games as f32 / (play + study));
         }
     }
 }
