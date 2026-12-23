@@ -324,3 +324,22 @@ fn every_board_payment_goes_in_the_pot() {
     let paid = v.iter().find(|o| o.act == Act::PayJail).unwrap().state;
     assert_eq!((paid.cash[0], paid.pot), (1450, 50));
 }
+
+/// Owning Boardwalk wins.
+struct Instant;
+impl crate::variant::Variant for Instant {
+    fn ends(&self, _: &Rules, s: &State) -> Option<u8> {
+        (s.owner[39] != NONE).then_some(s.owner[39])
+    }
+}
+
+#[test]
+fn a_sure_win_is_never_passed_up() {
+    let r = house().with(Arc::new(Instant), "test");
+    let mut a = Agent::new(Brain::Net(Arc::new(Net::new(5))), 0, 0.0, Rng::new(1));
+    let s = State::new(&r, 0);
+    let mut won = s;
+    won.owner[39] = 0;
+    let opts = [options::Opt::new(Act::Hold, s), options::Opt::new(Act::Other { kind: 1, at: 0, n: 0 }, won)];
+    assert_eq!(a.pick(&r, &opts, false), 1);
+}

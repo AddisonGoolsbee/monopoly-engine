@@ -131,6 +131,11 @@ impl<'a> Recorder<'a> {
         } else if s.jail[p] > a.jail[p] {
             let note = format!("No doubles. Next try is {} of {}.", s.jail[p], self.r.jail_turns);
             self.add("jail", Some(p), format!("{who} stays in jail"), note, s).focus = vec![self.r.jail_space];
+        } else if a.jail[p] > 0 && s.jail[p] == 0 {
+            self.add("jail", Some(p), format!("{who} is out of jail"), String::new(), s).focus = vec![self.r.jail_space];
+        } else if a.pos[p] != s.pos[p] && s.cash[p] > a.cash[p] {
+            let sp = s.pos[p] as usize;
+            self.add("card", Some(p), format!("{who} moves to {}", self.sp(sp)), format!("Collects ${} from GO.", s.cash[p] - a.cash[p]), s).focus = vec![sp];
         } else if a.jail_cards != s.jail_cards {
             self.add("card", Some(p), format!("{who} draws a Get Out of Jail Free card"), String::new(), s);
         } else if let Some(d) = deck {
@@ -151,7 +156,8 @@ impl<'a> Recorder<'a> {
                 if o[0].act == Act::Hold {
                     self.start_turn(p);
                 }
-                self.choice(s, p, o[i].act, &o[i].state, o.len() == 1);
+                let plan = o[i].risk.is_some() || r.variant.is_plan(o[i].act);
+                self.choice(s, p, o[i].act, if plan { s } else { &o[i].state }, o.len() == 1);
             }
             Event::Rolled(a, b) => {
                 self.catch_up(s);
@@ -295,7 +301,13 @@ impl<'a> Recorder<'a> {
             Act::Unmortgage(sp) => ("mortgage", format!("{who} pays off the mortgage on {} for ${}", self.sp(sp), r.board[sp].buyback()), vec![sp]),
             Act::PayJail => ("jail", format!("{who} pays ${} to leave jail", r.jail_fine), vec![r.jail_space]),
             Act::UseJailCard => ("jail", format!("{who} uses a jail card to get out"), vec![r.jail_space]),
-            act @ Act::Other { .. } => ("card", format!("{who} {}", act.describe(r)), vec![]),
+            act @ Act::Other { .. } => {
+                let words = act.describe(r);
+                if words.is_empty() {
+                    return;
+                }
+                ("card", format!("{who} {words}"), vec![])
+            }
         };
         // An auction isn't settled until the bidding stops.
         let bidding = matches!(act, Act::Bid(..) | Act::PassBid(_));

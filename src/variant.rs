@@ -5,7 +5,15 @@ use crate::features::EXTRA;
 use crate::game::Game;
 use crate::options::{Act, Opt};
 use crate::rules::Rules;
-use crate::state::{NONE, POT, State};
+use crate::state::{MAXP, NONE, POT, State};
+
+/// Added up already, by player.
+pub struct Totals {
+    /// Cash, houses and deeds at full price.
+    pub worth: [i32; MAXP],
+    /// What selling every house and mortgaging every deed would bring in.
+    pub raise: [i32; MAXP],
+}
 
 pub trait Variant: Send + Sync {
     /// Before the first turn.
@@ -23,7 +31,7 @@ pub trait Variant: Send + Sync {
     }
 
     /// Can `p` pay to leave jail before rolling?
-    fn pays_first(&self) -> bool {
+    fn pays_first(&self, _s: &State, _p: usize) -> bool {
         true
     }
 
@@ -55,14 +63,27 @@ pub trait Variant: Send + Sync {
         None
     }
 
-    /// What the net should know about `p` that a normal game doesn't have.
-    fn facts(&self, _r: &Rules, _s: &State, _p: usize) -> Option<[f32; EXTRA]> {
-        None
+    /// What the net should know about each player that a normal game doesn't
+    /// have. Return true after filling in `out`. This runs for every position
+    /// the net looks at, so keep it quick.
+    fn facts(&self, _r: &Rules, _s: &State, _t: &Totals, _out: &mut [[f32; EXTRA]; MAXP]) -> bool {
+        false
     }
 
-    /// Words for an `Act::Other`, after the player's name.
+    /// Is this act's position only what the player hopes for, not done yet?
+    fn is_plan(&self, _act: Act) -> bool {
+        false
+    }
+
+    /// Words for an `Act::Other`, after the player's name. Empty if it's not
+    /// worth a line.
     fn describe(&self, _r: &Rules, act: Act) -> String {
         format!("{act:?}")
+    }
+
+    /// How a gamble went, after the player's name.
+    fn result(&self, _r: &Rules, _act: Act, won: bool) -> String {
+        if won { "gets away with it".into() } else { "loses the gamble".into() }
     }
 }
 

@@ -67,7 +67,7 @@ pub fn manage(r: &Rules, s: &State, p: usize, before_roll: bool, out: &mut Vec<O
             t.jail[p] = 0;
             add(Act::UseJailCard, t);
         }
-        if s.cash[p] >= r.jail_fine && r.variant.pays_first() {
+        if s.cash[p] >= r.jail_fine && r.variant.pays_first(s, p) {
             let mut t = *s;
             t.cash[p] -= r.jail_fine;
             t.jail[p] = 0;

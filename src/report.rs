@@ -33,7 +33,8 @@ struct Seen {
     busts: f64,
 }
 
-pub(crate) fn table(r: &Rules, net: &Arc<Net>, seed: u64) -> (Vec<Agent>, Rng) {
+/// A table of players using `net`, and the dice for their game.
+pub fn table(r: &Rules, net: &Arc<Net>, seed: u64) -> (Vec<Agent>, Rng) {
     let mut rng = Rng::new(seed);
     let a = (0..r.players).map(|p| Agent::new(Brain::Net(net.clone()), p, 0.0, Rng::new(rng.next()))).collect();
     (a, Rng::new(rng.next()))
@@ -228,8 +229,9 @@ pub fn watch(r: &Rules, net: &Arc<Net>, seed: u64) {
         match e {
             Event::Choice(o, i) => {
                 let quiet = matches!(o[i].act, Act::Hold | Act::PassBid(_)) || (o.len() == 1);
-                if !quiet {
-                    println!("     {who} {}  {}", o[i].act.describe(r), odds(&worth(net, r, &o[i])));
+                let words = o[i].act.describe(r);
+                if !quiet && !words.is_empty() {
+                    println!("     {who} {words}  {}", odds(&worth(net, r, &o[i])));
                 }
             }
             Event::Rolled(a, b) => println!("{:>4} {who} rolls {a}+{b}   cash {:?}", s.rolls, &s.cash[..r.players]),

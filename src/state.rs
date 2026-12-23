@@ -282,8 +282,7 @@ impl State {
         }
     }
 
-    /// Bank never creates or loses houses, nobody holds negative cash.
-    #[cfg(test)]
+    /// Bank never creates or loses houses, nobody holds negative cash. For tests.
     pub fn check(&self, r: &Rules) -> Result<(), String> {
         let houses: i32 = self.level.iter().filter(|&&l| l < 5).map(|&l| l as i32).sum();
         let hotels = self.level.iter().filter(|&&l| l == 5).count() as i32;

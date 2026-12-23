@@ -1,5 +1,6 @@
 use crate::rules::{GROUPS, Rules, SPACES};
 use crate::state::{MAXP, NONE, State};
+use crate::variant::Totals;
 
 const SCALARS: usize = 28;
 const POS: usize = SCALARS;
@@ -171,11 +172,6 @@ pub fn extract(r: &Rules, s: &State, f: &mut Features) {
         a.push(21, s.pot as f32 / 500.0);
         a.push(22 + ((p + n - s.next as usize) % n).min(4), 1.0);
         a.push(POS + s.pos[p] as usize, 1.0);
-        if let Some(x) = r.variant.facts(r, s, p) {
-            for (i, x) in x.into_iter().enumerate() {
-                a.push(OTHER + i, x);
-            }
-        }
         for g in 0..r.groups.len() {
             let mine = held[p][g] as usize;
             if mine > 0 {
@@ -199,6 +195,14 @@ pub fn extract(r: &Rules, s: &State, f: &mut Features) {
         a.push(if s.mort[sp] { MORT } else { OWN } + sp, 1.0);
         for l in 0..s.level[sp] as usize {
             a.push(LEVEL + sp * 5 + l, 1.0);
+        }
+    }
+    let mut extra = [[0.0; EXTRA]; MAXP];
+    if r.variant.facts(r, s, &Totals { worth, raise }, &mut extra) {
+        for p in s.players() {
+            for (i, x) in extra[p].into_iter().enumerate() {
+                f.of[p].push(OTHER + i, x);
+            }
         }
     }
     for p in s.players() {

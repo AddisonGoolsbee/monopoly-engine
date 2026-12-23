@@ -158,6 +158,10 @@ impl Agent {
                     if o.act == Act::Hold {
                         v += NUDGE;
                     }
+                    // A sure win beats any guess.
+                    if o.risk.is_none() && r.variant.ends(r, &o.state) == Some(p as u8) {
+                        v = 2.0;
+                    }
                     if v > best.1 {
                         best = (i, v);
                     }

@@ -27,6 +27,8 @@ pub struct Game<'a> {
     pub rng: Rng,
     /// False when the last risky choice went wrong.
     pub lucky: bool,
+    /// Did this landing get them the deed?
+    pub bought: bool,
     /// The choices on offer. Fill it, then `ask`.
     pub opts: Vec<Opt>,
     decks: [Vec<u8>; 2],
@@ -63,6 +65,7 @@ impl<'a> Game<'a> {
             on_event: None,
             rng,
             lucky: true,
+            bought: false,
             decks,
             opts: Vec::with_capacity(64),
             book: Book::default(),
@@ -107,7 +110,12 @@ impl<'a> Game<'a> {
         self.lucky = o.risk.as_ref().is_none_or(|x| self.rng.unit() >= x.0);
         self.s = if self.lucky { o.state } else { o.risk.as_ref().unwrap().1 };
         self.s.check_win(self.r);
-        o.act
+        let act = o.act;
+        if o.risk.is_some() {
+            let words = self.r.variant.result(self.r, act, self.lucky);
+            self.event(p, Event::Say(&words));
+        }
+        act
     }
 
     pub fn play(&mut self) -> u8 {
@@ -320,6 +328,7 @@ impl<'a> Game<'a> {
         let r = self.r;
         let sp = self.s.pos[p] as usize;
         let b = &r.board[sp];
+        self.bought = false;
         self.event(p, Event::Landed(sp));
         let pot = if r.free_parking_pot { POT } else { NONE };
         match b.kind {
@@ -360,6 +369,7 @@ impl<'a> Game<'a> {
             let give = |t: &mut State, w: usize| t.owner[sp] = w as u8;
             self.auction(p, r.variant.auction_from(r, sp), &give, &|bid| bid.map_or(Act::PassBid(sp), |b| Act::Bid(sp, b)));
         }
+        self.bought = self.s.owns(p, sp);
     }
 
     /// Goes around from `p` until nobody bids higher. `give` hands the winner
