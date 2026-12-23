@@ -31,12 +31,13 @@ Training mixes 2, 3, 4 and 5 player tables, all self-play. `--tables 4` sticks t
 
 ### Rules
 
-`rules/core.toml` is normal Monopoly plus two table rules:
+`rules/core.toml` is normal Monopoly plus:
 
+- house rules: 400 for landing on GO, free parking pot (taxes, card fines and jail fines go in), no auction
 - build, sell, mortgage and unmortgage only before you roll (doubles give you another go at it)
 - no free passes in trades. Only deeds, cash and jail cards change hands, and accepted offers are binding
 
-It also has switches that are off for now: free parking pot, landing on GO bonus, no auctions, double utilities, cash win, first bankruptcy ends it, taking mortgaged deeds you land on.
+It also has switches that are off for now: auctions, double utilities, cash win, first bankruptcy ends it, taking mortgaged deeds you land on.
 
 `rules/board.toml` and `rules/cards.toml` have prices, rents and cards.
 

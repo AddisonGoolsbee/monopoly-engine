@@ -10,7 +10,7 @@ use crate::trade::{Deal, tradeable};
 use std::sync::Arc;
 
 fn classic() -> Rules {
-    Rules { actions_before_roll: false, ..core() }
+    Rules { land_on_go: 200, free_parking_pot: false, auction: true, actions_before_roll: false, ..core() }
 }
 fn core() -> Rules {
     Rules::load("rules/core.toml").unwrap()
@@ -18,9 +18,6 @@ fn core() -> Rules {
 /// Every optional switch on, so they keep working while unused.
 fn all_on() -> Rules {
     Rules {
-        land_on_go: 400,
-        free_parking_pot: true,
-        auction: false,
         utility_multiplier: 2,
         money_victory: 4000,
         end_on_first_bankruptcy: true,
@@ -91,7 +88,7 @@ fn building_is_even_and_uses_bank_stock() {
 }
 
 #[test]
-fn optional_go_and_pot_and_cash_win() {
+fn cash_win() {
     let r = all_on();
     let mut s = State::new(&r, 0);
     s.cash[2] = 3999;
@@ -100,8 +97,26 @@ fn optional_go_and_pot_and_cash_win() {
     s.cash[2] = 4000;
     s.check_win(&r);
     assert_eq!(s.winner, 2);
-    assert_eq!(r.land_on_go, 400);
-    assert!(r.free_parking_pot);
+}
+
+#[test]
+fn house_rules() {
+    let r = core();
+    assert!(r.free_parking_pot && !r.auction);
+    let agents = (0..4).map(|p| Agent::new(Brain::Bot, p, 0.0, Rng::new(p as u64))).collect();
+    let mut g = Game::new(&r, agents, Rng::new(1));
+    g.s.pos[0] = 38;
+    g.advance(0, 2);
+    assert_eq!(g.s.cash[0], 1900);
+    g.s.pos[1] = 38;
+    g.advance(1, 3);
+    assert_eq!(g.s.cash[1], 1700);
+    g.s.pos[2] = 4;
+    g.land(2, 4, None);
+    assert_eq!((g.s.cash[2], g.s.pot), (1300, 200));
+    g.s.pos[3] = 20;
+    g.land(3, 4, None);
+    assert_eq!((g.s.cash[3], g.s.pot), (1700, 0));
 }
 
 #[test]

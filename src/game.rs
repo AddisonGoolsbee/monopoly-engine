@@ -231,7 +231,7 @@ impl<'a> Game<'a> {
     }
 
     /// Moves forward, paying the GO money.
-    fn advance(&mut self, p: usize, steps: usize) {
+    pub fn advance(&mut self, p: usize, steps: usize) {
         let to = self.s.pos[p] as usize + steps;
         self.s.pos[p] = (to % SPACES) as u8;
         if to >= SPACES {
@@ -267,7 +267,7 @@ impl<'a> Game<'a> {
         }
     }
 
-    fn land(&mut self, p: usize, dice: i32, card: Option<Card>) {
+    pub fn land(&mut self, p: usize, dice: i32, card: Option<Card>) {
         if self.s.over() {
             return;
         }

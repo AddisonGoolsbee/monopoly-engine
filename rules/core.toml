@@ -1,11 +1,12 @@
-# Normal Monopoly, plus two table rules: actions only before the roll, and no
-# free passes in trades.
+# Normal Monopoly with the usual house rules (400 on GO, free parking pot, no
+# auction), actions only before the roll, and no free passes in trades.
 players = 4
 start_cash = 1500
 go_salary = 200
-land_on_go = 200
-free_parking_pot = false
-auction = true
+land_on_go = 400
+free_parking_pot = true
+# advanced rules only
+auction = false
 utility_multiplier = 1
 price_multiplier = 1.0
 money_victory = 0
