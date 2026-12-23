@@ -2,7 +2,7 @@ use crate::features::{Features, extract};
 use crate::net::{HOLD, Net, OPEN, STYLES};
 use crate::options::{Act, Opt};
 use crate::rng::Rng;
-use crate::rules::{Kind, Rules, SPACES};
+use crate::rules::{GROUPS, Kind, Rules, SPACES};
 use crate::search::{Ask, Book, best_offer, price};
 use crate::state::{DRAW, MAXP, NONE, State};
 use crate::trade::{Deal, bits, seats, tradeable};
@@ -29,12 +29,20 @@ pub enum Brain {
     Random,
 }
 
+#[derive(Clone, Copy)]
+pub struct Habit {
+    pub is: fn(&Act) -> bool,
+    pub always: bool,
+}
+
 pub struct Agent {
     pub brain: Brain,
     pub me: usize,
     pub style: usize,
     /// Self-play noise. Zero when playing for real.
     pub explore: f32,
+    /// Always or never makes some move, to see what choosing is worth.
+    pub habit: Option<Habit>,
     rng: Rng,
     said: Option<Deal>,
 }
@@ -46,9 +54,10 @@ thread_local! {
 /// Win odds for every seat, with any debt settled first.
 pub fn value(net: &Net, r: &Rules, s: &State) -> [f32; MAXP] {
     let settled;
-    let s = if s.debt.amount > 0 {
+    let s = if s.debt.amount > 0 || !s.over() && r.variant.ends(r, s).is_some() {
         let mut t = *s;
         t.settle(r);
+        t.check_win(r);
         settled = t;
         &settled
     } else {
@@ -61,6 +70,14 @@ pub fn value(net: &Net, r: &Rules, s: &State) -> [f32; MAXP] {
         extract(r, s, f);
         net.predict(f)
     })
+}
+
+/// Win odds after a choice, counting the chance it goes wrong.
+pub fn worth(net: &Net, r: &Rules, o: &Opt) -> [f32; MAXP] {
+    let v = value(net, r, &o.state);
+    let Some(x) = &o.risk else { return v };
+    let bad = value(net, r, &x.1);
+    std::array::from_fn(|i| v[i] + x.0 * (bad[i] - v[i]))
 }
 
 pub fn outcome(s: &State) -> [f32; MAXP] {
@@ -89,7 +106,7 @@ impl Agent {
                 }
             }
         }
-        Agent { brain, me, style, explore, rng, said: None }
+        Agent { brain, me, style, explore, habit: None, rng, said: None }
     }
 
     /// `must` marks a forced choice, where option 0 is not "do nothing".
@@ -112,13 +129,29 @@ impl Agent {
                     return self.rng.below(opts.len());
                 }
                 let mut best = (0, f32::NEG_INFINITY);
+                // Best odds so far from building on each group.
+                let mut tops = [0.0f32; GROUPS];
+                let forced = self.habit.is_some_and(|h| h.always && opts.iter().any(|o| (h.is)(&o.act)));
                 for (i, o) in opts.iter().enumerate() {
                     // In training, look at small housekeeping moves only sometimes.
                     let small = matches!(o.act, Act::Mortgage(_) | Act::Unmortgage(_) | Act::Sell { .. });
-                    if small && !must && self.explore > 0.0 && self.rng.below(5) != 0 {
+                    if matches!(o.act, Act::Build { group, .. } if tops[group] == f32::INFINITY) {
                         continue;
                     }
-                    let mut v = value(net, r, &o.state)[p];
+                    if small && !must && self.explore > 0.0 && self.rng.below(8) != 0 {
+                        continue;
+                    }
+                    if self.habit.is_some_and(|h| if h.always { forced && !(h.is)(&o.act) } else { (h.is)(&o.act) }) {
+                        continue;
+                    }
+                    let mut v = worth(net, r, o)[p];
+                    if let Act::Build { group, .. } = o.act {
+                        tops[group] = tops[group].max(v);
+                        // Past the best size, even bigger ones are rarely better.
+                        if self.explore > 0.0 && v < tops[group] - 0.01 {
+                            tops[group] = f32::INFINITY;
+                        }
+                    }
                     if self.explore > 0.0 {
                         v += self.rng.normal() * self.explore;
                     }

@@ -14,6 +14,8 @@ pub enum Act {
     Unmortgage(usize),
     PayJail,
     UseJailCard,
+    /// A variant's own move.
+    Other { kind: u8, at: u8, n: i32 },
 }
 
 impl Act {
@@ -32,23 +34,32 @@ impl Act {
             Act::Unmortgage(s) => format!("unmortgages {}", n(s)),
             Act::PayJail => "pays to leave jail".into(),
             Act::UseJailCard => "uses a jail card".into(),
+            act @ Act::Other { .. } => r.variant.describe(r, act),
         }
     }
 }
 
 /// One legal choice and the state it leads to. Agents only need the state,
 /// so new rules can add options without touching them.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Opt {
     pub act: Act,
     pub state: State,
+    /// The chance it goes wrong, and where that leads.
+    pub risk: Option<Box<(f32, State)>>,
+}
+
+impl Opt {
+    pub fn new(act: Act, state: State) -> Self {
+        Opt { act, state, risk: None }
+    }
 }
 
 /// Voluntary moves: build, sell, mortgage, unmortgage, leave jail.
 pub fn manage(r: &Rules, s: &State, p: usize, before_roll: bool, out: &mut Vec<Opt>) {
     out.clear();
-    out.push(Opt { act: Act::Hold, state: *s });
-    let mut add = |act, state: State| out.push(Opt { act, state });
+    out.push(Opt::new(Act::Hold, *s));
+    let mut add = |act, state: State| out.push(Opt::new(act, state));
     if before_roll && s.jail[p] > 0 {
         if let Some(d) = s.jail_cards.iter().position(|&c| c == p as u8) {
             let mut t = *s;
@@ -56,7 +67,7 @@ pub fn manage(r: &Rules, s: &State, p: usize, before_roll: bool, out: &mut Vec<O
             t.jail[p] = 0;
             add(Act::UseJailCard, t);
         }
-        if s.cash[p] >= r.jail_fine {
+        if s.cash[p] >= r.jail_fine && r.variant.pays_first() {
             let mut t = *s;
             t.cash[p] -= r.jail_fine;
             t.jail[p] = 0;
@@ -80,15 +91,11 @@ pub fn manage(r: &Rules, s: &State, p: usize, before_roll: bool, out: &mut Vec<O
             while let Some(sp) = t.build_spot(r, p, g) {
                 t.build(r, sp);
                 n += 1;
-                let mut paid = t;
-                if paid.cash[p] < 0 && !paid.raise_cash(r, p, 0, Some(g)) {
+                if t.cash[p] < 0 && !t.raise_cash(r, p, 0, Some(g)) {
                     break;
                 }
-                if paid.houses < 0 {
-                    continue;
-                }
                 // One house, full rounds, and as many as they can afford.
-                let build = (Act::Build { group: g, houses: n }, paid);
+                let build = (Act::Build { group: g, houses: n }, t);
                 if n == 1 || n % r.groups[g].len() == 0 {
                     add(build.0, build.1);
                     most = None;
@@ -137,14 +144,14 @@ pub fn liquidate(r: &Rules, s: &State, p: usize, out: &mut Vec<Opt>) {
             if s.owns(p, sp) {
                 let mut t = *s;
                 t.sell(r, sp);
-                out.push(Opt { act: Act::Sell { group: g, houses: 1 }, state: t });
+                out.push(Opt::new(Act::Sell { group: g, houses: 1 }, t));
             }
         } else {
             for &sp in &r.groups[g] {
                 if s.owns(p, sp) && !s.mort[sp] {
                     let mut t = *s;
                     t.mortgage(r, sp);
-                    out.push(Opt { act: Act::Mortgage(sp), state: t });
+                    out.push(Opt::new(Act::Mortgage(sp), t));
                 }
             }
         }
@@ -153,12 +160,12 @@ pub fn liquidate(r: &Rules, s: &State, p: usize, out: &mut Vec<Opt>) {
 
 pub fn buy(r: &Rules, s: &State, p: usize, sp: usize, out: &mut Vec<Opt>) {
     out.clear();
-    out.push(Opt { act: Act::Decline(sp), state: *s });
+    out.push(Opt::new(Act::Decline(sp), *s));
     let mut t = *s;
     t.cash[p] -= r.board[sp].price;
     if t.cash[p] < 0 && (r.actions_before_roll || !t.raise_cash(r, p, 0, None)) {
         return;
     }
     t.owner[sp] = p as u8;
-    out.push(Opt { act: Act::Buy(sp), state: t });
+    out.push(Opt::new(Act::Buy(sp), t));
 }

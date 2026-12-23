@@ -1,9 +1,12 @@
 //! A Monopoly engine whose players are a small neural net trained by self-play.
 //! `net` is the net, `features` is what it sees, `train` is how it learns,
 //! `agent` is how its answers become moves, `search` is how it finds trades.
+//! `variant` is where another ruleset plugs in.
 
 pub mod agent;
+pub mod cli;
 pub mod features;
+pub mod feel;
 pub mod game;
 pub mod net;
 pub mod options;
@@ -16,4 +19,5 @@ pub mod state;
 mod tests;
 pub mod trade;
 pub mod train;
+pub mod variant;
 pub mod view;

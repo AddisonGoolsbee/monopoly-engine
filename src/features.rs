@@ -1,4 +1,4 @@
-use crate::rules::{GROUPS, Kind, Rules, SPACES};
+use crate::rules::{GROUPS, Rules, SPACES};
 use crate::state::{MAXP, NONE, State};
 
 const SCALARS: usize = 28;
@@ -8,7 +8,10 @@ const MORT: usize = OWN + SPACES;
 const LEVEL: usize = MORT + SPACES;
 const GROUP: usize = LEVEL + SPACES * 5;
 const PER_GROUP: usize = 7;
-pub const INPUTS: usize = GROUP + GROUPS * PER_GROUP;
+/// Room for a variant's own facts. Zero in a normal game.
+const OTHER: usize = GROUP + GROUPS * PER_GROUP;
+pub const EXTRA: usize = 10;
+pub const INPUTS: usize = OTHER + EXTRA;
 const MAX_ACTIVE: usize = 256;
 
 /// Sparse inputs for one player. Every player goes through the same weights.
@@ -23,12 +26,13 @@ impl Active {
     fn new() -> Self {
         Active { n: 0, at: [0; MAX_ACTIVE], val: [0.0; MAX_ACTIVE] }
     }
+    /// Zeros are dropped. No branch, since which ones are zero is hard to guess.
+    #[inline(always)]
     fn push(&mut self, at: usize, val: f32) {
-        if val != 0.0 {
-            self.at[self.n] = at as u16;
-            self.val[self.n] = val;
-            self.n += 1;
-        }
+        let n = self.n & (MAX_ACTIVE - 1);
+        self.at[n] = at as u16;
+        self.val[n] = val;
+        self.n = n + (val != 0.0) as usize;
     }
 }
 
@@ -107,20 +111,25 @@ pub fn extract(r: &Rules, s: &State, f: &mut Features) {
         }
     }
     let mut owed = [[0f32; MAXP]; MAXP];
+    let mut collects = [true; MAXP];
+    for p in s.players() {
+        collects[p] = r.variant.collects(s, p);
+    }
     for p in s.players() {
         let (mut exp, mut worst, mut short, mut bust) = (0.0, 0, 0.0, 0.0);
         let mut pot = 0.0;
         let leave = if s.jail[p] > 0 { 1.0 / 6.0 } else { 1.0 };
+        let to_parking = (r.parking + SPACES - s.pos[p] as usize) % SPACES;
+        if to_parking <= 12 {
+            pot = TWO_DICE[to_parking] * leave * s.pot as f32 / 50.0;
+        }
         for d in 2..=12 {
             let mut sp = s.pos[p] as usize + d;
             if sp >= SPACES {
                 sp -= SPACES;
             }
-            if r.board[sp].kind == Kind::Parking {
-                pot = TWO_DICE[d] * leave * s.pot as f32 / 50.0;
-            }
             let o = s.owner[sp];
-            if rent[sp] == 0 || o as usize == p {
+            if rent[sp] == 0 || o as usize == p || !collects[o as usize] {
                 continue;
             }
             let odds = TWO_DICE[d] * leave;
@@ -162,6 +171,11 @@ pub fn extract(r: &Rules, s: &State, f: &mut Features) {
         a.push(21, s.pot as f32 / 500.0);
         a.push(22 + ((p + n - s.next as usize) % n).min(4), 1.0);
         a.push(POS + s.pos[p] as usize, 1.0);
+        if let Some(x) = r.variant.facts(r, s, p) {
+            for (i, x) in x.into_iter().enumerate() {
+                a.push(OTHER + i, x);
+            }
+        }
         for g in 0..r.groups.len() {
             let mine = held[p][g] as usize;
             if mine > 0 {

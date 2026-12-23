@@ -4,6 +4,7 @@ pub const MAXP: usize = 6;
 pub const NONE: u8 = 255;
 pub const POT: u8 = 254;
 pub const DRAW: u8 = 253;
+pub const TAGS: usize = 3;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Debt {
@@ -33,6 +34,8 @@ pub struct State {
     pub hotels: i8,
     pub rolls: u32,
     pub debt: Debt,
+    /// Free for a variant to count things in.
+    pub tags: [[u8; TAGS]; MAXP],
 }
 
 impl State {
@@ -54,6 +57,7 @@ impl State {
             hotels: r.hotels,
             rolls: 0,
             debt: Debt::default(),
+            tags: [[0; TAGS]; MAXP],
         }
     }
 
@@ -99,6 +103,7 @@ impl State {
     }
 
     /// Rent when the owner is known to hold `held` of the group.
+    #[inline(always)]
     pub fn rent_with(&self, r: &Rules, sp: usize, dice: i32, held: usize) -> i32 {
         if self.mort[sp] {
             return 0;
@@ -127,14 +132,16 @@ impl State {
                 .sum::<i32>()
     }
 
-    /// Ends the game when one player is left.
-    pub fn check_win(&mut self) {
+    /// Ends the game when one player is left, or the variant has a winner.
+    pub fn check_win(&mut self, r: &Rules) {
         if self.over() || self.debt.amount > 0 {
             return;
         }
         let mut left = self.players();
         if let (Some(p), None) = (left.next(), left.next()) {
             self.winner = p as u8;
+        } else if let Some(p) = r.variant.ends(r, self) {
+            self.winner = p;
         }
     }
 
@@ -250,7 +257,7 @@ impl State {
         if !ok {
             self.bankrupt(p, d.to);
         }
-        self.check_win();
+        self.check_win(r);
     }
 
     fn bankrupt(&mut self, p: usize, to: u8) {

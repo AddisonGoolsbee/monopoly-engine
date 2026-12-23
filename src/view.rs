@@ -244,6 +244,10 @@ impl<'a> Recorder<'a> {
                     .collect();
                 self.add("deal", Some(p), format!("{} make a deal", list(&all)), fees.join(" "), s).deal = Some(*d);
             }
+            Event::Say(x) => {
+                self.dropped();
+                self.add("card", Some(p), format!("{who} {x}"), String::new(), s);
+            }
             Event::Broke => {
                 let heir = if (self.paid_to as usize) < MAXP { name(self.paid_to as usize) } else { "the bank".into() };
                 self.add("broke", Some(p), format!("{who} is bankrupt"), format!("Whatever is left goes to {heir}."), s);
@@ -291,6 +295,7 @@ impl<'a> Recorder<'a> {
             Act::Unmortgage(sp) => ("mortgage", format!("{who} pays off the mortgage on {} for ${}", self.sp(sp), r.board[sp].buyback()), vec![sp]),
             Act::PayJail => ("jail", format!("{who} pays ${} to leave jail", r.jail_fine), vec![r.jail_space]),
             Act::UseJailCard => ("jail", format!("{who} uses a jail card to get out"), vec![r.jail_space]),
+            act @ Act::Other { .. } => ("card", format!("{who} {}", act.describe(r)), vec![]),
         };
         // An auction isn't settled until the bidding stops.
         let bidding = matches!(act, Act::Bid(..) | Act::PassBid(_));

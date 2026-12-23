@@ -52,27 +52,19 @@ fn axpy(y: &mut [f32], a: f32, x: &[f32]) {
     }
 }
 
-/// y += sum of a * row. Four rows a pass, so `y` is loaded and stored less.
+/// y += sum of a * row. The sums stay in registers for the whole pass.
 #[inline(always)]
 fn mix<const N: usize>(y: &mut [f32; N], n: usize, w: &[f32], pick: impl Fn(usize) -> (usize, f32)) {
-    let row = |i: usize| -> &[f32; N] { w[i * N..i * N + N].try_into().unwrap() };
-    let mut k = 0;
-    while k + 4 <= n {
-        let [(a, p), (b, q), (c, r), (d, s)] = [pick(k), pick(k + 1), pick(k + 2), pick(k + 3)];
-        let (a, b, c, d) = (row(a), row(b), row(c), row(d));
+    let rows = w.as_chunks::<N>().0;
+    let mut sum = *y;
+    for k in 0..n {
+        let (at, x) = pick(k);
+        let row = &rows[at];
         for j in 0..N {
-            y[j] = d[j].mul_add(s, c[j].mul_add(r, b[j].mul_add(q, a[j].mul_add(p, y[j]))));
+            sum[j] = row[j].mul_add(x, sum[j]);
         }
-        k += 4;
     }
-    while k < n {
-        let (a, p) = pick(k);
-        let a = row(a);
-        for j in 0..N {
-            y[j] = a[j].mul_add(p, y[j]);
-        }
-        k += 1;
-    }
+    *y = sum;
 }
 
 #[inline(always)]
@@ -88,6 +80,18 @@ fn dot<const N: usize>(a: &[f32; N], b: &[f32; N]) -> f32 {
         m[j % 4] += l[j];
     }
     m[0] + m[1] + m[2] + m[3]
+}
+
+/// Where `h` isn't zero. About half of it is, and those rows add nothing.
+#[inline(always)]
+fn nonzero(h: &[f32; H1]) -> ([u8; H1], usize) {
+    let mut at = [0; H1];
+    let mut n = 0;
+    for (k, &x) in h.iter().enumerate() {
+        at[n] = k as u8;
+        n += (x > 0.0) as usize;
+    }
+    (at, n)
 }
 
 fn softmax(mut z: [f32; MAXP]) -> [f32; MAXP] {
@@ -145,30 +149,12 @@ impl Net {
         mix(&mut base, H1, &self.w[W2 + H1 * H2..B2], |k| (k, sum[k]));
         let out: &[f32; H2] = self.w[W3..].try_into().unwrap();
         let mut z = [f32::NEG_INFINITY; MAXP];
-        // Players side by side: their sums don't wait on each other.
-        let mut h2 = [base; MAXP];
-        let rows = self.gap.as_chunks::<H2>().0;
-        for (k, w) in rows.as_chunks::<4>().0.iter().enumerate() {
-            for i in 0..MAXP {
-                if f.alive[i] {
-                    let x: &[f32; 4] = h1[i][k * 4..k * 4 + 4].try_into().unwrap();
-                    let y = &mut h2[i];
-                    for j in 0..H2 {
-                        let a = w[1][j].mul_add(x[1], w[0][j] * x[0]);
-                        let b = w[3][j].mul_add(x[3], w[2][j] * x[2]);
-                        y[j] += a + b;
-                    }
-                }
-            }
-        }
         for i in 0..MAXP {
             if f.alive[i] {
-                let h = &h2[i];
-                let mut lanes = [0.0f32; 8];
-                for k in 0..H2 {
-                    lanes[k % 8] += h[k].max(0.0) * out[k];
-                }
-                z[i] = lanes.iter().sum();
+                let (at, n) = nonzero(&h1[i]);
+                let mut h2 = base;
+                mix(&mut h2, n, &self.gap, |k| (at[k] as usize, h1[i][at[k] as usize]));
+                z[i] = dot(&h2.map(|x| x.max(0.0)), out);
             }
         }
         softmax(z)
@@ -240,7 +226,8 @@ impl Net {
         let mut z = [f32::NEG_INFINITY; MAXP];
         for i in 0..MAXP {
             if f.alive[i] {
-                mix(&mut h2[i], H1, &self.gap, |k| (k, h1[i][k]));
+                let (at, n) = nonzero(&h1[i]);
+                mix(&mut h2[i], n, &self.gap, |k| (at[k] as usize, h1[i][at[k] as usize]));
                 h2[i] = h2[i].map(|x| x.max(0.0));
                 z[i] = dot(&h2[i], out);
             }

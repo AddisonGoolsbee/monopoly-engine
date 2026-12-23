@@ -1,4 +1,5 @@
-use crate::agent::{Agent, Brain, value};
+use crate::agent::{Agent, Brain, value, worth};
+use crate::feel::{feel, show};
 use crate::game::{Event, Game};
 use crate::net::{HOLD, Net, OPEN, STYLES};
 use crate::options::Act;
@@ -202,6 +203,8 @@ pub fn report(r: &Rules, net: &Arc<Net>, games: usize, threads: usize, seed: u64
     println!("level right after building: {}", (1..6).map(|l| format!("{l}: {:.0}%", pct(x.levels[l], built))).collect::<Vec<_>>().join("  "));
     println!("cash kept after building: median ${}", median(&mut x.after_build));
     println!("\n## Jail\npays to leave: {:.0}% when the board is safe, {:.0}% when opponents have 3+ streets at 3 houses", pct(x.jail[0][0], x.jail[0][1]), pct(x.jail[1][0], x.jail[1][1]));
+    println!();
+    show(&feel(r, net, games, threads, seed));
     println!("\n## Trading, per game");
     println!("{:.1} offers, {:.1} counters, {:.1} deals", x.offers / n, x.counters / n, x.deals / n);
     println!("{:.1} completed a set, {:.1} had 3+ players, {:.1} deeds and cards per deal", x.set_deals / n, x.big_deals / n, x.assets / x.deals.max(1.0));
@@ -216,8 +219,8 @@ pub fn report(r: &Rules, net: &Arc<Net>, games: usize, threads: usize, seed: u64
 /// Prints one game, with the net's win odds after each deal and build.
 pub fn watch(r: &Rules, net: &Arc<Net>, seed: u64) {
     let (agents, rng) = table(r, net, seed);
-    let odds = |s: &State| {
-        let v: Vec<String> = value(net, r, s)[..r.players].iter().map(|v| format!("{:.2}", v * 100.0)).collect();
+    let odds = |v: &[f32; MAXP]| {
+        let v: Vec<String> = v[..r.players].iter().map(|v| format!("{:.2}", v * 100.0)).collect();
         format!("[{}]", v.join(" "))
     };
     let mut log = |s: &State, p: usize, e: Event| {
@@ -226,7 +229,7 @@ pub fn watch(r: &Rules, net: &Arc<Net>, seed: u64) {
             Event::Choice(o, i) => {
                 let quiet = matches!(o[i].act, Act::Hold | Act::PassBid(_)) || (o.len() == 1);
                 if !quiet {
-                    println!("     {who} {}  {}", o[i].act.describe(r), odds(&o[i].state));
+                    println!("     {who} {}  {}", o[i].act.describe(r), odds(&worth(net, r, &o[i])));
                 }
             }
             Event::Rolled(a, b) => println!("{:>4} {who} rolls {a}+{b}   cash {:?}", s.rolls, &s.cash[..r.players]),
@@ -235,8 +238,9 @@ pub fn watch(r: &Rules, net: &Arc<Net>, seed: u64) {
             Event::Offer(d) => println!("  ?  {who} offers: {}", d.describe(r)),
             Event::Countered(d) => println!("  ?  {who} counters: {}", d.describe(r)),
             Event::Refused => println!("  x  {who} refuses"),
-            Event::Deal(d) => println!("  =  deal: {}  {}", d.describe(r), odds(s)),
+            Event::Deal(d) => println!("  =  deal: {}  {}", d.describe(r), odds(&value(net, r, s))),
             Event::Broke => println!("     {who} is bankrupt"),
+            Event::Say(x) => println!("     {who} {x}"),
         }
     };
     let mut g = Game::new(r, agents, rng);

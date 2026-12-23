@@ -24,9 +24,12 @@ pub struct Game<'a> {
     /// Positions seen, for training.
     pub trail: Option<Vec<State>>,
     pub on_event: Option<&'a mut dyn FnMut(&State, usize, Event)>,
-    rng: Rng,
+    pub rng: Rng,
+    /// False when the last risky choice went wrong.
+    pub lucky: bool,
+    /// The choices on offer. Fill it, then `ask`.
+    pub opts: Vec<Opt>,
     decks: [Vec<u8>; 2],
-    opts: Vec<Opt>,
     book: Book,
 }
 
@@ -40,6 +43,8 @@ pub enum Event<'e> {
     Refused,
     Deal(&'e Deal),
     Broke,
+    /// A variant telling what happened, after the player's name.
+    Say(&'e str),
 }
 
 impl<'a> Game<'a> {
@@ -57,16 +62,24 @@ impl<'a> Game<'a> {
             trail: None,
             on_event: None,
             rng,
+            lucky: true,
             decks,
             opts: Vec::with_capacity(64),
             book: Book::default(),
         }
     }
 
-    fn event(&mut self, p: usize, e: Event) {
+    pub fn event(&mut self, p: usize, e: Event) {
         if let Some(f) = &mut self.on_event {
             f(&self.s, p, e);
         }
+    }
+
+    /// Puts one card on top of its deck.
+    #[cfg(test)]
+    pub fn stack(&mut self, d: usize, card: u8) {
+        self.decks[d].retain(|&c| c != card);
+        self.decks[d].insert(0, card);
     }
 
     fn mark(&mut self) {
@@ -78,17 +91,27 @@ impl<'a> Game<'a> {
         }
     }
 
-    /// Lets `p` choose from `self.opts` and applies the result.
-    fn ask(&mut self, p: usize, must: bool) -> Act {
+    /// Lets `p` choose from `self.opts`, without doing it yet.
+    pub fn choose(&mut self, p: usize, must: bool) -> usize {
         let i = self.agents[p].pick(self.r, &self.opts, must);
         if let Some(f) = &mut self.on_event {
             f(&self.s, p, Event::Choice(&self.opts, i));
         }
-        self.s = self.opts[i].state;
-        self.opts[i].act
+        i
+    }
+
+    /// Lets `p` choose from `self.opts` and applies the result.
+    pub fn ask(&mut self, p: usize, must: bool) -> Act {
+        let i = self.choose(p, must);
+        let o = &self.opts[i];
+        self.lucky = o.risk.as_ref().is_none_or(|x| self.rng.unit() >= x.0);
+        self.s = if self.lucky { o.state } else { o.risk.as_ref().unwrap().1 };
+        self.s.check_win(self.r);
+        o.act
     }
 
     pub fn play(&mut self) -> u8 {
+        self.r.variant.start(self);
         while !self.s.over() {
             if self.s.rolls >= self.r.max_rolls {
                 self.s.winner = DRAW;
@@ -104,9 +127,10 @@ impl<'a> Game<'a> {
         loop {
             self.s.next = p as u8;
             self.mark();
+            self.r.variant.turn(self, p);
             self.trading(p);
             self.manage(p, true);
-            if self.s.over() {
+            if self.s.over() || self.s.next != p as u8 {
                 return;
             }
             self.mark();
@@ -126,15 +150,8 @@ impl<'a> Game<'a> {
             self.s.next = self.s.after(p) as u8;
             if self.s.jail[p] > 0 {
                 again = false;
-                if a != b {
-                    if self.s.jail[p] < self.r.jail_turns {
-                        self.s.jail[p] += 1;
-                        return;
-                    }
-                    self.charge(p, self.r.jail_fine, if self.r.free_parking_pot { POT } else { NONE });
-                    if self.s.over() || !self.s.alive[p] {
-                        return;
-                    }
+                if a != b && self.r.variant.stuck(self, p) {
+                    return;
                 }
                 self.s.jail[p] = 0;
             }
@@ -166,7 +183,10 @@ impl<'a> Game<'a> {
                 return;
             }
             options::manage(self.r, &self.s, p, before_roll, &mut self.opts);
-            if self.ask(p, false) == Act::Hold {
+            if before_roll {
+                self.r.variant.moves(self.r, &self.s, p, &mut self.opts);
+            }
+            if self.ask(p, false) == Act::Hold || self.s.next != p as u8 && before_roll {
                 return;
             }
         }
@@ -246,10 +266,11 @@ impl<'a> Game<'a> {
         self.s = t;
         self.tally.deals += 1;
         self.event(last, Event::Deal(&deal));
+        self.s.check_win(self.r);
         None
     }
 
-    fn jail(&mut self, p: usize) {
+    pub fn jail(&mut self, p: usize) {
         self.s.pos[p] = self.r.jail_space as u8;
         self.s.jail[p] = 1;
         self.s.next = self.s.after(p) as u8;
@@ -260,12 +281,13 @@ impl<'a> Game<'a> {
         let to = self.s.pos[p] as usize + steps;
         self.s.pos[p] = (to % SPACES) as u8;
         if to >= SPACES {
-            self.s.cash[p] += if to == SPACES { self.r.land_on_go } else { self.r.go_salary };
+            self.s.cash[p] += self.r.variant.salary(self.r, &mut self.s, p, to == SPACES);
+            self.s.check_win(self.r);
         }
     }
 
     /// Takes a payment, forced sales and all. Trading is still open to the debtor.
-    fn charge(&mut self, p: usize, amount: i32, to: u8) {
+    pub fn charge(&mut self, p: usize, amount: i32, to: u8) {
         if amount <= 0 || self.s.over() {
             return;
         }
@@ -311,15 +333,8 @@ impl<'a> Game<'a> {
             Kind::Chance => self.draw(p, 0, dice, pot),
             Kind::Chest => self.draw(p, 1, dice, pot),
             Kind::Street | Kind::Rail | Kind::Utility => match self.s.owner[sp] {
-                NONE => {
-                    options::buy(r, &self.s, p, sp, &mut self.opts);
-                    let passed = matches!(self.ask(p, false), Act::Decline(_));
-                    if passed && r.auction {
-                        self.auction(p, sp);
-                    }
-                }
-                o if o as usize == p => {}
-                _ if self.s.mort[sp] => {}
+                NONE => self.offer_deed(p, sp),
+                o if o as usize == p || self.s.mort[sp] || !r.variant.collects(&self.s, o as usize) => {}
                 o => {
                     let rent = match card {
                         Some(c) if b.kind == Kind::Utility => c.rent * dice,
@@ -330,16 +345,33 @@ impl<'a> Game<'a> {
                 }
             },
         }
+        self.s.check_win(r);
+        // A card that moved them already did this where they ended up.
+        if !self.s.over() && self.s.alive[p] && self.s.pos[p] as usize == sp {
+            r.variant.landed(self, p, dice);
+        }
     }
 
-    fn auction(&mut self, p: usize, sp: usize) {
+    /// Buy it or not, with an auction if those are on.
+    pub fn offer_deed(&mut self, p: usize, sp: usize) {
+        let r = self.r;
+        options::buy(r, &self.s, p, sp, &mut self.opts);
+        if matches!(self.ask(p, false), Act::Decline(_)) && r.auction {
+            let give = |t: &mut State, w: usize| t.owner[sp] = w as u8;
+            self.auction(p, r.variant.auction_from(r, sp), &give, &|bid| bid.map_or(Act::PassBid(sp), |b| Act::Bid(sp, b)));
+        }
+    }
+
+    /// Goes around from `p` until nobody bids higher. `give` hands the winner
+    /// the prize, `act` names a bid or a pass. Returns who won.
+    pub fn auction(&mut self, p: usize, from: i32, give: &dyn Fn(&mut State, usize), act: &dyn Fn(Option<i32>) -> Act) -> Option<usize> {
         let mut live = self.s.alive;
         let mut lead: Option<(usize, i32)> = None;
         let mut q = p;
         let sold = |s: &State, w: Option<(usize, i32)>| {
             let mut t = *s;
             if let Some((w, bid)) = w {
-                t.owner[sp] = w as u8;
+                give(&mut t, w);
                 t.cash[w] -= bid;
             }
             t
@@ -351,26 +383,26 @@ impl<'a> Game<'a> {
             }
             if live[q] && lead.is_none_or(|l| l.0 != q) {
                 self.opts.clear();
-                self.opts.push(Opt { act: Act::PassBid(sp), state: sold(&self.s, lead) });
-                let price = lead.map_or(0, |l| l.1);
+                self.opts.push(Opt::new(act(None), sold(&self.s, lead)));
+                let price = lead.map_or(from - 10, |l| l.1);
+                let mut bids = vec![];
                 for up in [10, 50] {
                     let bid = price + up;
                     if bid <= self.s.cash[q] {
-                        self.opts.push(Opt { act: Act::Bid(sp, bid), state: sold(&self.s, Some((q, bid))) });
+                        bids.push(bid);
+                        self.opts.push(Opt::new(act(Some(bid)), sold(&self.s, Some((q, bid)))));
                     }
                 }
-                let i = self.agents[q].pick(self.r, &self.opts, false);
-                if let Some(f) = &mut self.on_event {
-                    f(&self.s, q, Event::Choice(&self.opts, i));
-                }
-                match self.opts[i].act {
-                    Act::Bid(_, b) => lead = Some((q, b)),
-                    _ => live[q] = false,
+                match self.choose(q, false) {
+                    0 => live[q] = false,
+                    i => lead = Some((q, bids[i - 1])),
                 }
             }
             q = (q + 1) % self.s.np as usize;
         }
         self.s = sold(&self.s, lead);
+        self.s.check_win(self.r);
+        lead.map(|l| l.0)
     }
 
     fn draw(&mut self, p: usize, d: usize, dice: i32, pot: u8) {

@@ -282,3 +282,45 @@ fn net_games_finish_and_replay_the_same() {
     };
     assert_eq!(play(), play());
 }
+
+#[test]
+fn every_board_payment_goes_in_the_pot() {
+    use crate::rules::Kind;
+    let r = house();
+    let table = || {
+        let agents = (0..4).map(|p| Agent::new(Brain::Bot, p, 0.0, Rng::new(p as u64))).collect();
+        let mut g = Game::new(&r, agents, Rng::new(1));
+        give(&r, &mut g.s, 0, "orange");
+        for sp in [16, 18, 19] {
+            g.s.level[sp] = 5;
+        }
+        g
+    };
+    for d in 0..2 {
+        let at = r.board.iter().position(|b| b.kind == [Kind::Chance, Kind::Chest][d]).unwrap();
+        for i in 0..r.decks[d].len() {
+            let c = r.decks[d][i];
+            let due = if c.money < 0 { -c.money } else { 3 * c.per_hotel };
+            if due == 0 {
+                continue;
+            }
+            let mut g = table();
+            g.stack(d, i as u8);
+            g.s.pos[0] = at as u8;
+            g.land(0, 7, None);
+            assert_eq!((g.s.cash[0], g.s.pot), (1500 - due, due), "{c:?}");
+        }
+    }
+    for (sp, tax) in [(4, 200), (38, 100)] {
+        let mut g = table();
+        g.s.pos[0] = sp;
+        g.land(0, 7, None);
+        assert_eq!((g.s.cash[0], g.s.pot), (1500 - tax, tax));
+    }
+    let mut s = State::new(&r, 0);
+    s.jail[0] = 1;
+    let mut v = vec![];
+    options::manage(&r, &s, 0, true, &mut v);
+    let paid = v.iter().find(|o| o.act == Act::PayJail).unwrap().state;
+    assert_eq!((paid.cash[0], paid.pot), (1450, 50));
+}

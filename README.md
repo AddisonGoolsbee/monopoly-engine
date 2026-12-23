@@ -13,7 +13,7 @@ alias mono=target/release/monopoly-engine
 cp config.example.toml config.toml            # house rules, edit as you like
 mono watch models/example.bin                 # one game, trades and all
 mono view models/example.bin --open           # the same game step by step, in your browser
-mono report models/example.bin                # what players do, over 2,000 games
+mono report models/example.bin                # what players do and how the game feels, over 2,000 games
 ```
 
 `mono --seed 7 watch` plays a different game. The numbers in brackets are each player's odds of winning.
@@ -39,7 +39,7 @@ The example config is my table's house rules: $400 for landing on GO, a Free Par
 
 ### The neural net
 
-One net plays every seat. Its weights are in `models/example.bin`, trained on `config.example.toml`: 15,488 numbers, 62 KB.
+One net plays every seat. Its weights are in `models/example.bin`, trained on `config.example.toml`: 15,808 numbers, 63 KB.
 
 It answers one question: **given this position, what are each player's odds of winning?**
 
@@ -48,7 +48,7 @@ It has no list of moves and nobody told it any strategy. When a player has a cho
 What it looks like (`src/net.rs`):
 
 ```
-418 facts about a player  ->  32  ->  32  ->  score
+428 facts about a player  ->  32  ->  32  ->  score
                                ^
           the other players' 32s, added up
 ```
@@ -97,7 +97,15 @@ It's a library too, so a bigger ruleset can live in its own repo:
 monopoly-engine = { git = "https://github.com/AddisonGoolsbee/monopoly-engine" }
 ```
 
-To add a rule here: put a field in `rules.rs`, use it in `game.rs` or `options.rs`, and if there's something new to keep track of, add it to `State` and `features.rs`. New inputs change the net's shape, so old models stop loading.
+The engine only knows normal Monopoly and common house rules. Your own rules go in a `Variant` (`src/variant.rs`): every method on it is the normal rule, and you write the ones you want to change. It can change GO money, jail, rent and how the game ends, add choices, and tell the net new facts. Then every command works with your rules:
+
+```rust
+fn main() {
+    monopoly_engine::cli::main(|config| Ok(Rules::load(config)?.with(Arc::new(MyRules), "my rules v1")));
+}
+```
+
+A choice is only a name and the position it leads to, plus the odds of it going wrong if it's a gamble. The net can judge it right away, so you never write strategy.
 
 ### Shortcuts
 

@@ -1,6 +1,8 @@
 use crate::rng::Rng;
+use crate::variant::{Normal, Variant};
 use serde::Deserialize;
 use std::path::Path;
+use std::sync::Arc;
 
 pub const SPACES: usize = 40;
 pub const GROUPS: usize = 10;
@@ -56,6 +58,8 @@ struct SpaceFile {
     group: Option<String>,
     #[serde(default)]
     price: i32,
+    /// Half the price unless given.
+    mortgage: Option<i32>,
     #[serde(default)]
     house: i32,
     #[serde(default)]
@@ -144,9 +148,11 @@ pub struct Rules {
     /// Spaces that can be owned.
     pub deeds: Vec<usize>,
     pub jail_space: usize,
+    pub parking: usize,
     pub decks: [Vec<Card>; 2],
     /// Chance that one roll ends on each space, measured by simulation.
     pub landing: [f32; SPACES],
+    pub variant: Arc<dyn Variant>,
 }
 
 fn fnv(s: &str) -> u64 {
@@ -200,7 +206,7 @@ impl Rules {
                 kind: s.kind,
                 group,
                 price: s.price,
-                mortgage: s.price / 2,
+                mortgage: s.mortgage.unwrap_or(s.price / 2),
                 house: s.house,
                 rent,
                 tax: s.amount,
@@ -210,6 +216,7 @@ impl Rules {
             return Err(format!("at most {GROUPS} groups"));
         }
         let jail_space = board.iter().position(|s| s.kind == Kind::Jail).ok_or("board has no jail")?;
+        let parking = board.iter().position(|s| s.kind == Kind::Parking).ok_or("board has no free parking")?;
         let deeds = (0..SPACES).filter(|&i| board[i].ownable()).collect();
         let mut r = Rules {
             id,
@@ -231,11 +238,19 @@ impl Rules {
             group_names,
             groups,
             jail_space,
+            parking,
             decks: [c.chance, c.chest],
             landing: [0.0; SPACES],
+            variant: Arc::new(Normal),
         };
         r.landing = r.measure_landing();
         Ok(r)
+    }
+
+    /// The same rules with a variant on top. `settings` is anything that says
+    /// how it's set up, so nets can tell setups apart.
+    pub fn with(self, variant: Arc<dyn Variant>, settings: &str) -> Rules {
+        Rules { id: self.id ^ fnv(settings), variant, ..self }
     }
 
     /// The same rules at a table of `n`.
