@@ -356,3 +356,28 @@ fn a_sure_win_is_never_passed_up() {
     let opts = [options::Opt::new(Act::Hold, s), options::Opt::new(Act::Other { kind: 1, at: 0, n: 0 }, won)];
     assert_eq!(a.pick(&r, &opts, false), 1);
 }
+
+#[test]
+fn bankrupt_deeds_can_be_auctioned() {
+    let r = Rules { bankrupt_deeds: Heir::Auction, ..house() };
+    let agents = (0..4).map(|p| Agent::new(Brain::Bot, p, 0.0, Rng::new(p as u64))).collect();
+    let mut g = Game::new(&r, agents, Rng::new(1));
+    g.s.cash[0] = 0;
+    g.s.owner[39] = 0;
+    g.charge(0, 900, 1);
+    let w = g.s.owner[39];
+    assert!(!g.s.alive[0] && (1..4).contains(&w) && !g.s.mort[39]);
+    assert!(g.s.cash[w as usize] < 1700);
+}
+
+#[test]
+fn net_games_keep_the_books() {
+    let r = house();
+    let net = Arc::new(Net::load("models/example.bin").unwrap());
+    for seed in 0..60 {
+        let (agents, rng) = crate::report::table(&r, &net, seed);
+        let mut g = Game::new(&r, agents, rng);
+        g.play();
+        g.s.check(&r).unwrap();
+    }
+}

@@ -4,7 +4,7 @@ use crate::game::Game;
 use crate::net::{Adam, Net, PARAMS};
 use crate::rng::Rng;
 use crate::rules::Rules;
-use crate::state::{DRAW, MAXP, State};
+use crate::state::{DRAW, MAXP, NONE, State};
 use std::sync::{Arc, Barrier, Mutex, RwLock};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -33,6 +33,9 @@ pub fn spread<T: Send>(threads: usize, n: usize, f: impl Fn(usize) -> T + Sync) 
     all.into_iter().map(|x| x.1).collect()
 }
 
+/// Training stops a game here, since very long ones teach little.
+pub(crate) const CUT: u32 = 600;
+
 pub struct Opts {
     pub minutes: f32,
     pub threads: usize,
@@ -49,21 +52,21 @@ pub struct Opts {
     pub passes: f32,
 }
 
-struct Sample {
-    s: State,
-    y: [f32; MAXP],
+pub(crate) struct Sample {
+    pub s: State,
+    pub y: [f32; MAXP],
 }
 
-struct Played {
-    samples: Vec<Sample>,
+pub(crate) struct Played {
+    pub samples: Vec<Sample>,
     /// (style, wins above a fair share) per seat that used the current net.
-    seats: Vec<(usize, f32)>,
-    rolls: u32,
+    pub seats: Vec<(usize, f32)>,
+    pub rolls: u32,
     deals: u32,
     draw: bool,
 }
 
-fn self_play(r: &Rules, net: &Arc<Net>, old: &[Arc<Net>], o: &Opts, lambda: f32, explore: f32, seed: u64) -> Played {
+pub(crate) fn self_play(r: &Rules, net: &Arc<Net>, old: &[Arc<Net>], o: &Opts, lambda: f32, explore: f32, seed: u64) -> Played {
     let mut rng = Rng::new(seed);
     let guest = (!old.is_empty() && rng.unit() < 0.2).then(|| (rng.below(r.players), old[rng.below(old.len())].clone()));
     let agents = (0..r.players)
@@ -79,7 +82,8 @@ fn self_play(r: &Rules, net: &Arc<Net>, old: &[Arc<Net>], o: &Opts, lambda: f32,
     g.trail = Some(vec![]);
     g.play();
     let trail = g.trail.take().unwrap();
-    let last = outcome(&g.s);
+    // Cut short is not a tie. Learn from what the net makes of the position.
+    let last = if g.s.winner == DRAW { value(net, r, &State { winner: NONE, ..g.s }) } else { outcome(&g.s) };
     let mut y = last;
     let mut samples: Vec<Sample> = Vec::with_capacity(trail.len());
     let mut ahead = last;
@@ -187,11 +191,11 @@ pub fn duel(r: &Rules, a: &Brain, b: &Brain, games: usize, threads: usize, seed:
 }
 
 pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
-    let tables: Vec<Rules> = o.tables.iter().map(|&n| r.seat(n)).collect();
+    let tables: Vec<Rules> = o.tables.iter().map(|&n| Rules { max_rolls: CUT, ..r.seat(n) }).collect();
     let fresh_start = start.is_none();
     let mut net = start.unwrap_or_else(|| Net::new(o.seed));
     net.rules = r.id;
-    let mut adam = Adam::default();
+    let mut adam = Adam::new(PARAMS);
     // The average of recent weights plays. It's steadier than the latest ones.
     let mut avg = net.clone();
     let mut rng = Rng::new(o.seed ^ 0xABCD);
@@ -241,7 +245,7 @@ pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
         let rolls = played.iter().map(|p| p.rolls as f32).sum::<f32>() / n;
         let deals = played.iter().map(|p| p.deals as f32).sum::<f32>() / n;
         let draws = played.iter().filter(|p| p.draw).count() as f32 / n * 100.0;
-        learn_styles(&mut net, played.iter().flat_map(|p| &p.seats));
+        learn_styles(&mut net.styles, played.iter().flat_map(|p| &p.seats));
         let mut fresh = 0;
         for x in played.into_iter().flat_map(|p| p.samples) {
             fresh += 1;
@@ -267,21 +271,21 @@ pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
 }
 
 /// Styles that win get played more. Nobody decides what fair haggling is.
-fn learn_styles<'a>(net: &mut Net, seats: impl Iterator<Item = &'a (usize, f32)>) {
-    let mut won = vec![(0.0f32, 0.0f32); net.styles.len()];
+pub(crate) fn learn_styles<'a>(styles: &mut [f32], seats: impl Iterator<Item = &'a (usize, f32)>) {
+    let mut won = vec![(0.0f32, 0.0f32); styles.len()];
     for &(i, w) in seats {
         won[i].0 += w;
         won[i].1 += 1.0;
     }
-    for (w, (sum, n)) in net.styles.iter_mut().zip(won) {
+    for (w, (sum, n)) in styles.iter_mut().zip(won) {
         if n > 0.0 {
             *w *= (sum / n * (n / (n + 20.0))).exp();
         }
     }
-    let total: f32 = net.styles.iter().sum();
-    for w in &mut net.styles {
+    let total: f32 = styles.iter().sum();
+    for w in styles.iter_mut() {
         *w = (*w / total).max(0.004);
     }
-    let total: f32 = net.styles.iter().sum();
-    net.styles.iter_mut().for_each(|w| *w /= total);
+    let total: f32 = styles.iter().sum();
+    styles.iter_mut().for_each(|w| *w /= total);
 }

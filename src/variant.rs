@@ -58,6 +58,11 @@ pub trait Variant: Send + Sync {
         10
     }
 
+    /// `p` just went bankrupt and lost everything. True if they get to stay in.
+    fn starts_over(&self, _r: &Rules, _s: &mut State, _p: usize) -> bool {
+        false
+    }
+
     /// A winner other than the last player standing.
     fn ends(&self, _r: &Rules, _s: &State) -> Option<u8> {
         None

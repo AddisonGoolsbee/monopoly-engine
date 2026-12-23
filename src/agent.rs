@@ -109,6 +109,13 @@ impl Agent {
         Agent { brain, me, style, explore, habit: None, rng, said: None }
     }
 
+    pub fn net(&self) -> Option<Arc<Net>> {
+        match &self.brain {
+            Brain::Net(n) => Some(n.clone()),
+            _ => None,
+        }
+    }
+
     /// `must` marks a forced choice, where option 0 is not "do nothing".
     pub fn pick(&mut self, r: &Rules, opts: &[Opt], must: bool) -> usize {
         if opts.len() == 1 {

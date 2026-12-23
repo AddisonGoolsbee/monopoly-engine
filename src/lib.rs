@@ -5,6 +5,7 @@
 
 pub mod agent;
 pub mod cli;
+pub mod family;
 pub mod features;
 pub mod feel;
 pub mod game;

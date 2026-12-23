@@ -154,7 +154,7 @@ pub fn extract(r: &Rules, s: &State, f: &mut Features) {
         a.push(3, (cash / 300.0).min(1.0));
         a.push(4, (cash / 800.0).min(1.0));
         a.push(5, pot);
-        a.push(6, s.rolls as f32 / r.max_rolls as f32);
+        a.push(6, (s.rolls as f32 / 600.0).min(1.5));
         a.push(7, worth[p] as f32 / 3000.0);
         a.push(8, raise[p] as f32 / 1500.0);
         a.push(9, (worth[p] - best_other) as f32 / 2000.0);

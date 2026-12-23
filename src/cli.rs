@@ -107,13 +107,19 @@ fn brain(r: &Rules, s: &str) -> Result<Brain, String> {
 /// The whole command line. `rules` reads a config file, so another ruleset can
 /// use every command here with its own config.
 pub fn main(rules: impl Fn(&str) -> Result<Rules, String>) {
-    if let Err(e) = run(Cli::parse(), rules) {
+    main_with(rules, |_| None)
+}
+
+/// `main` for a ruleset that makes its own nets. `net` gets the config path,
+/// and its answer plays whenever no model is named.
+pub fn main_with(rules: impl Fn(&str) -> Result<Rules, String>, net: impl Fn(&str) -> Option<Result<Net, String>>) {
+    if let Err(e) = run(Cli::parse(), rules, net) {
         eprintln!("{e}");
         std::process::exit(1);
     }
 }
 
-fn run(c: Cli, rules: impl Fn(&str) -> Result<Rules, String>) -> Result<(), String> {
+fn run(c: Cli, rules: impl Fn(&str) -> Result<Rules, String>, own: impl Fn(&str) -> Option<Result<Net, String>>) -> Result<(), String> {
     if !std::path::Path::new(&c.config).exists() {
         return Err(format!("no {}. Start with: cp config.example.toml config.toml", c.config));
     }
@@ -121,6 +127,10 @@ fn run(c: Cli, rules: impl Fn(&str) -> Result<Rules, String>) -> Result<(), Stri
     if let Some(n) = c.players {
         r = r.seat(n as usize);
     }
+    let load = |r: &Rules, path: &str| match own(&c.config).filter(|_| path == MODEL) {
+        Some(net) => net,
+        None => load(r, path),
+    };
     match c.cmd {
         Cmd::Train { out, from, minutes, games, lr, lambda, explore, tables, keep, passes } => {
             let start = from.map(|f| Net::load(&f)).transpose()?;

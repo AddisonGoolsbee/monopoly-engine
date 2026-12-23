@@ -1,9 +1,9 @@
-use crate::agent::{Agent, Reply};
+use crate::agent::{Agent, EDGE, Reply, value};
 use crate::options::{self, Act, Opt};
 use crate::rng::Rng;
-use crate::rules::{Card, Kind, Rules, SPACES};
+use crate::rules::{Card, Heir, Kind, Rules, SPACES, TradeItem};
 use crate::state::{DRAW, Debt, MAXP, NONE, POT, State};
-use crate::search::Book;
+use crate::search::{Book, fee};
 use crate::trade::{Deal, seats};
 
 #[derive(Default, Clone)]
@@ -44,6 +44,8 @@ pub enum Event<'e> {
     Countered(&'e Deal),
     Refused,
     Deal(&'e Deal),
+    /// About to buy the deed they're on for somebody else. The deal comes next.
+    BuysFor(&'e Deal),
     Broke,
     /// A variant telling what happened, after the player's name.
     Say(&'e str),
@@ -314,10 +316,20 @@ impl<'a> Game<'a> {
                 self.ask(p, true);
             }
         }
-        self.s.settle(self.r);
+        let had: Vec<usize> = self.s.owned(p).collect();
+        let broke = self.s.settle(self.r);
         self.event(p, Event::Paid(amount, to));
-        if !self.s.alive[p] {
+        if broke {
             self.event(p, Event::Broke);
+            if self.r.bankrupt_deeds == Heir::Auction {
+                for sp in had {
+                    if self.s.over() {
+                        return;
+                    }
+                    let from = self.s.after(p);
+                    self.sell_off(from, sp, 10);
+                }
+            }
         }
     }
 
@@ -365,11 +377,58 @@ impl<'a> Game<'a> {
     pub fn offer_deed(&mut self, p: usize, sp: usize) {
         let r = self.r;
         options::buy(r, &self.s, p, sp, &mut self.opts);
+        if self.buy_for(p, sp) {
+            self.bought = true;
+            return;
+        }
         if matches!(self.ask(p, false), Act::Decline(_)) && r.auction {
-            let give = |t: &mut State, w: usize| t.owner[sp] = w as u8;
-            self.auction(p, r.variant.auction_from(r, sp), &give, &|bid| bid.map_or(Act::PassBid(sp), |b| Act::Bid(sp, b)));
+            self.sell_off(p, sp, r.variant.auction_from(r, sp));
         }
         self.bought = self.s.owns(p, sp);
+    }
+
+    /// "Pay me $350 and I'll buy it for you." Whoever landed buys the deed and
+    /// hands it over, if both like that better than what they'd do alone.
+    fn buy_for(&mut self, p: usize, sp: usize) -> bool {
+        let r = self.r;
+        if !r.allows(TradeItem::Property) || !r.allows(TradeItem::Cash) || self.s.players().count() < 3 {
+            return false;
+        }
+        let mut t = self.s;
+        t.cash[p] -= r.board[sp].price;
+        t.owner[sp] = p as u8;
+        let Some(net) = self.agents[p].net() else { return false };
+        let alone = self.opts.iter().map(|o| value(&net, r, &o.state)).max_by(|a, b| a[p].total_cmp(&b[p])).unwrap();
+        let mut best: Option<(f32, Deal)> = None;
+        for q in self.s.players().filter(|&q| q != p) {
+            let deal = Deal::EMPTY.send(sp, p, q);
+            if let Some((gain, pay)) = fee(&net, r, &t, &alone, &deal, p, q)
+                && best.as_ref().is_none_or(|b| gain > b.0)
+            {
+                best = Some((gain, deal.pay(q, p, pay)));
+            }
+        }
+        let Some((_, deal)) = best else { return false };
+        let q = deal.to[sp] as usize;
+        let after = deal.apply(r, &t).unwrap();
+        // The buyer checks it with their own net.
+        let Some(theirs) = self.agents[q].net() else { return false };
+        let alone = self.opts.iter().map(|o| value(&theirs, r, &o.state)).max_by(|a, b| a[p].total_cmp(&b[p])).unwrap();
+        if value(&theirs, r, &after)[q] - alone[q] < EDGE {
+            return false;
+        }
+        self.event(p, Event::BuysFor(&deal));
+        self.s = after;
+        self.tally.deals += 1;
+        self.event(p, Event::Deal(&deal));
+        self.s.check_win(r);
+        true
+    }
+
+    /// Auctions a deed off, starting with `p`.
+    fn sell_off(&mut self, p: usize, sp: usize, from: i32) {
+        let give = |t: &mut State, w: usize| t.owner[sp] = w as u8;
+        self.auction(p, from, &give, &|bid| bid.map_or(Act::PassBid(sp), |b| Act::Bid(sp, b)));
     }
 
     /// Goes around from `p` until nobody bids higher. `give` hands the winner

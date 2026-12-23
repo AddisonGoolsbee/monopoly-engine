@@ -107,11 +107,15 @@ fn main() {
 
 A choice is only a name and the position it leads to, plus the odds of it going wrong if it's a gamble. The net can judge it right away, so you never write strategy.
 
+### Many rulesets, one net
+
+Training a net for every mix of rules gets slow. `src/family.rs` trains one net for all of them: normal weights plus a patch per rule. Add up the patches of the rules that are on and you get a plain net, so trying a new mix takes no training, only games.
+
 ### Shortcuts
 
-- Trades happen at the start of a turn or when someone can't pay, not at any moment.
+- Trades happen at the start of a turn, when someone can't pay, or when someone lands on a free deed ("pay me $350 and I'll buy it for you"). Not at any moment.
 - No promises ("I won't build there"). Only things that change hands now.
-- Deeds a bankrupt player leaves to the bank go back up for sale instead of to auction, even with auctions on.
+- About 3% of games with the example rules never end: two players with hotels collect more from GO than they lose in rent. They're stopped after 1,500 rolls and reported.
 
 ### License
 

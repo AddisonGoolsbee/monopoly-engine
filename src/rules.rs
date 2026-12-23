@@ -24,7 +24,6 @@ struct RuleFile {
     houses: i8,
     hotels: i8,
     bankrupt_deeds: Heir,
-    max_rolls: u32,
     trade: TradeRules,
 }
 
@@ -35,6 +34,8 @@ struct RuleFile {
 pub enum Heir {
     Bank,
     Creditor,
+    /// Sold off to the players still in, one at a time.
+    Auction,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -151,6 +152,7 @@ pub struct Rules {
     pub houses: i8,
     pub hotels: i8,
     pub bankrupt_deeds: Heir,
+    /// Not a rule. Stops a game nobody can finish.
     pub max_rolls: u32,
     pub trade: TradeRules,
     pub board: Vec<Space>,
@@ -244,7 +246,7 @@ impl Rules {
             houses: f.houses,
             hotels: f.hotels,
             bankrupt_deeds: f.bankrupt_deeds,
-            max_rolls: f.max_rolls,
+            max_rolls: 1500,
             trade: f.trade,
             board,
             group_names,

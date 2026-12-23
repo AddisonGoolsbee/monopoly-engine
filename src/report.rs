@@ -185,7 +185,10 @@ pub fn report(r: &Rules, net: &Arc<Net>, games: usize, threads: usize, seed: u64
     let pct = |a: f64, b: f64| if b > 0.0 { 100.0 * a / b } else { 0.0 };
     println!("## Game");
     println!("rolls per game: median {}, middle 80% {} to {}", median(&mut rolls), rolls[games / 10], rolls[games * 9 / 10]);
-    println!("ends: draw {:.1}%, first full set at roll {}", pct(x.draws, n), median(&mut x.first_set));
+    println!("first full set at roll {}", median(&mut x.first_set));
+    if x.draws > 0.0 {
+        println!("{:.2}% never ended", pct(x.draws, n));
+    }
     println!("\n## Buying (when affordable on landing)\n{:<16} {:>6} {:>6} {:>12}", "deed", "price", "buys", "net's price");
     for sp in 0..SPACES {
         if r.board[sp].ownable() {
@@ -237,6 +240,7 @@ pub fn watch(r: &Rules, net: &Arc<Net>, seed: u64) {
             Event::Rolled(a, b) => println!("{:>4} {who} rolls {a}+{b}   cash {:?}", s.rolls, &s.cash[..r.players]),
             Event::Landed(sp) => println!("     {who} on {}", r.board[sp].name),
             Event::Paid(x, to) => println!("     {who} pays ${x}{}", if (to as usize) < MAXP { format!(" to {}", name(to as usize)) } else { String::new() }),
+            Event::BuysFor(d) => println!("  ?  {who} buys it for someone else: {}", d.describe(r)),
             Event::Offer(d) => println!("  ?  {who} offers: {}", d.describe(r)),
             Event::Countered(d) => println!("  ?  {who} counters: {}", d.describe(r)),
             Event::Refused => println!("  x  {who} refuses"),

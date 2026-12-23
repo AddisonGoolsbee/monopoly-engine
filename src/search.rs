@@ -410,3 +410,38 @@ fn cover(deal: &Deal, who: u8, paid: &Odds, purse: &[i32; MAXP]) -> Deal {
     d.cash[top] += left;
     d
 }
+
+/// What `q` should pay `p` for the deed in `deal`, splitting the gain over
+/// `alone` evenly. Returns the smaller gain and the payment, or None if they
+/// can't both come out ahead.
+pub fn fee(net: &Net, r: &Rules, s: &State, alone: &Odds, deal: &Deal, p: usize, q: usize) -> Option<(f32, i32)> {
+    let (least, most) = ((-s.cash[p]).max(0), s.cash[q]);
+    let mut pay = r.board[deal.moves.trailing_zeros() as usize].price;
+    let mut best: Option<(f32, i32)> = None;
+    let mut last: Option<(i32, f32)> = None;
+    let mut slope = 0.0006;
+    for _ in 0..3 {
+        pay = (pay + 4) / 5 * 5;
+        if pay > most {
+            pay = most / 5 * 5;
+        }
+        if pay < least || last.is_some_and(|l| l.0 == pay) {
+            break;
+        }
+        let v = value(net, r, &deal.pay(q, p, pay).apply(r, s)?);
+        let (mine, theirs) = (v[p] - alone[p], v[q] - alone[q]);
+        if mine + theirs < 2.0 * EDGE {
+            break;
+        }
+        let gap = theirs - mine;
+        if mine.min(theirs) > EDGE && best.is_none_or(|b| mine.min(theirs) > b.0) {
+            best = Some((mine.min(theirs), pay));
+        }
+        if let Some((x, g)) = last {
+            slope = ((g - gap) / (pay - x) as f32).clamp(0.0001, 0.006);
+        }
+        last = Some((pay, gap));
+        pay = (pay + (gap / slope) as i32).max(least);
+    }
+    best
+}

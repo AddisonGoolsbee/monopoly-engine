@@ -239,9 +239,10 @@ impl State {
     }
 
     /// Pays whatever is owed, selling assets if needed, or goes bankrupt.
-    pub fn settle(&mut self, r: &Rules) {
+    /// True if they did.
+    pub fn settle(&mut self, r: &Rules) -> bool {
         if self.debt.amount == 0 {
-            return;
+            return false;
         }
         let d = self.debt;
         let p = d.who as usize;
@@ -258,6 +259,7 @@ impl State {
             self.bankrupt(r, p, d.to);
         }
         self.check_win(r);
+        !ok
     }
 
     fn bankrupt(&mut self, r: &Rules, p: usize, to: u8) {
@@ -280,6 +282,7 @@ impl State {
                 *c = heir;
             }
         }
+        self.alive[p] = r.variant.starts_over(r, self, p);
     }
 
     /// Bank never creates or loses houses, nobody holds negative cash. For tests.

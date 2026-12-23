@@ -164,7 +164,8 @@ impl Net {
     pub fn refresh(&mut self) {
         let own = &self.w[W2..W2 + H1 * H2];
         let rest = &self.w[W2 + H1 * H2..B2];
-        self.gap = own.iter().zip(rest).map(|(a, b)| a - b).collect();
+        self.gap.clear();
+        self.gap.extend(own.iter().zip(rest).map(|(a, b)| a - b));
     }
 
     pub fn forward(&self, f: &Features) -> Cache {
@@ -335,27 +336,30 @@ impl Net {
 }
 
 pub struct Adam {
-    m: Vec<f32>,
-    v: Vec<f32>,
-    t: i32,
-}
-
-impl Default for Adam {
-    fn default() -> Self {
-        Adam { m: vec![0.0; PARAMS], v: vec![0.0; PARAMS], t: 0 }
-    }
+    pub(crate) m: Vec<f32>,
+    pub(crate) v: Vec<f32>,
+    pub(crate) t: i32,
 }
 
 impl Adam {
+    pub fn new(n: usize) -> Self {
+        Adam { m: vec![0.0; n], v: vec![0.0; n], t: 0 }
+    }
+
     pub fn step(&mut self, w: &mut [f32], g: &[f32], lr: f32) {
         self.t += 1;
-        let (b1, b2) = (0.9f32, 0.999f32);
-        let c1 = 1.0 - b1.powi(self.t);
-        let c2 = 1.0 - b2.powi(self.t);
-        for (((w, g), m), v) in w.iter_mut().zip(g).zip(&mut self.m).zip(&mut self.v) {
-            *m = b1 * *m + (1.0 - b1) * g;
-            *v = b2 * *v + (1.0 - b2) * g * g;
-            *w -= lr * (*m / c1) / ((*v / c2).sqrt() + 1e-8);
-        }
+        adam_step(self.t, w, g, &mut self.m, &mut self.v, lr);
+    }
+}
+
+/// The `t`th update, for all the weights or any part of them.
+pub(crate) fn adam_step(t: i32, w: &mut [f32], g: &[f32], m: &mut [f32], v: &mut [f32], lr: f32) {
+    let (b1, b2) = (0.9f32, 0.999f32);
+    let c1 = 1.0 - b1.powi(t);
+    let c2 = 1.0 - b2.powi(t);
+    for (((w, g), m), v) in w.iter_mut().zip(g).zip(m).zip(v) {
+        *m = b1 * *m + (1.0 - b1) * g;
+        *v = b2 * *v + (1.0 - b2) * g * g;
+        *w -= lr * (*m / c1) / ((*v / c2).sqrt() + 1e-8);
     }
 }

@@ -229,6 +229,13 @@ impl<'a> Recorder<'a> {
                 let focus = self.at.into_iter().collect();
                 self.add("pay", Some(p), text, note.join(" "), s).focus = focus;
             }
+            Event::BuysFor(d) => {
+                self.catch_up(s);
+                let sp = d.moves.trailing_zeros() as usize;
+                let q = name(d.to[sp] as usize);
+                let text = format!("{who} will buy {} for {q}, for ${}", self.sp(sp), d.cash[p]);
+                self.add("offer", Some(p), text, format!("{who} pays the bank ${}.", r.board[sp].price), s).deal = Some(*d);
+            }
             Event::Offer(d) => {
                 self.catch_up(s);
                 if s.debt.amount == 0 {
@@ -258,6 +265,7 @@ impl<'a> Recorder<'a> {
                 let to = if (self.paid_to as usize) < MAXP { name(self.paid_to as usize) } else { "the bank".into() };
                 let note = match r.bankrupt_deeds {
                     Heir::Creditor => format!("Whatever is left goes to {to}."),
+                    Heir::Auction => format!("Any cash goes to {to}, and the properties get auctioned."),
                     Heir::Bank => format!("Any cash goes to {to}, and the properties are for sale again."),
                 };
                 self.add("broke", Some(p), format!("{who} is bankrupt"), note, s);
