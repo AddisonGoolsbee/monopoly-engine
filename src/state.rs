@@ -1,4 +1,4 @@
-use crate::rules::{Kind, Rules, SPACES};
+use crate::rules::{Heir, Kind, Rules, SPACES};
 
 pub const MAXP: usize = 6;
 pub const NONE: u8 = 255;
@@ -255,18 +255,18 @@ impl State {
         }
         self.debt = Debt::default();
         if !ok {
-            self.bankrupt(p, d.to);
+            self.bankrupt(r, p, d.to);
         }
         self.check_win(r);
     }
 
-    fn bankrupt(&mut self, p: usize, to: u8) {
+    fn bankrupt(&mut self, r: &Rules, p: usize, to: u8) {
         self.alive[p] = false;
         self.jail[p] = 0;
         if self.next == p as u8 {
             self.next = self.after(p) as u8;
         }
-        let heir = if (to as usize) < MAXP { to } else { NONE };
+        let heir = if (to as usize) < MAXP && r.bankrupt_deeds == Heir::Creditor { to } else { NONE };
         for sp in 0..SPACES {
             if self.owner[sp] == p as u8 {
                 self.owner[sp] = heir;

@@ -3,7 +3,7 @@ use crate::game::{Event, Game};
 use crate::net::Net;
 use crate::options::Act;
 use crate::report::table;
-use crate::rules::{Kind, Rules, SPACES};
+use crate::rules::{Heir, Kind, Rules, SPACES};
 use crate::state::{DRAW, MAXP, NONE, POT, State};
 use crate::trade::{CARD0, Deal, bits, name, seats};
 use std::fmt::Write;
@@ -255,8 +255,12 @@ impl<'a> Recorder<'a> {
                 self.add("card", Some(p), format!("{who} {x}"), String::new(), s);
             }
             Event::Broke => {
-                let heir = if (self.paid_to as usize) < MAXP { name(self.paid_to as usize) } else { "the bank".into() };
-                self.add("broke", Some(p), format!("{who} is bankrupt"), format!("Whatever is left goes to {heir}."), s);
+                let to = if (self.paid_to as usize) < MAXP { name(self.paid_to as usize) } else { "the bank".into() };
+                let note = match r.bankrupt_deeds {
+                    Heir::Creditor => format!("Whatever is left goes to {to}."),
+                    Heir::Bank => format!("Any cash goes to {to}, and the properties are for sale again."),
+                };
+                self.add("broke", Some(p), format!("{who} is bankrupt"), note, s);
             }
         }
     }

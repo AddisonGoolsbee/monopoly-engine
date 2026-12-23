@@ -35,7 +35,7 @@ That writes `models/config.bin`, which `watch` and `report` use by default. Chan
 
 To see if a retrain mattered, `mono duel models/config.bin models/example.bin` puts one new player at a table of old ones.
 
-The example config is my table's house rules: $400 for landing on GO, a Free Parking pot, no auctions, actions only before you roll, and no free passes in trades. Each one is a switch, with the official value noted next to it. Prices, rents and cards are in `rules/`. Point `board` and `cards` at your own files to change them.
+The example config is my table's house rules: $400 for landing on GO, a Free Parking pot, no auctions, actions only before you roll, a bankrupt player's deeds go back on the market, and no free passes in trades. Each one is a switch, with the official value noted next to it. Prices, rents and cards are in `rules/`. Point `board` and `cards` at your own files to change them.
 
 ### The neural net
 
@@ -111,7 +111,7 @@ A choice is only a name and the position it leads to, plus the odds of it going 
 
 - Trades happen at the start of a turn or when someone can't pay, not at any moment.
 - No promises ("I won't build there"). Only things that change hands now.
-- When someone goes broke to the bank, their deeds go back up for sale instead of to auction.
+- Deeds a bankrupt player leaves to the bank go back up for sale instead of to auction, even with auctions on.
 
 ### License
 

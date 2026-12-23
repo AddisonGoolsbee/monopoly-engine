@@ -23,8 +23,18 @@ struct RuleFile {
     jail_turns: u8,
     houses: i8,
     hotels: i8,
+    bankrupt_deeds: Heir,
     max_rolls: u32,
     trade: TradeRules,
+}
+
+/// Who gets a bankrupt player's deeds and jail cards. The cash always goes to
+/// whoever they owed.
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Heir {
+    Bank,
+    Creditor,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -140,6 +150,7 @@ pub struct Rules {
     pub jail_turns: u8,
     pub houses: i8,
     pub hotels: i8,
+    pub bankrupt_deeds: Heir,
     pub max_rolls: u32,
     pub trade: TradeRules,
     pub board: Vec<Space>,
@@ -232,6 +243,7 @@ impl Rules {
             jail_turns: f.jail_turns,
             houses: f.houses,
             hotels: f.hotels,
+            bankrupt_deeds: f.bankrupt_deeds,
             max_rolls: f.max_rolls,
             trade: f.trade,
             board,

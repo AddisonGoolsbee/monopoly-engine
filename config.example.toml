@@ -21,6 +21,10 @@ jail_fine = 50
 jail_turns = 3
 houses = 32
 hotels = 12
+# a bankrupt player's cash goes to whoever they owe. Their deeds go back on the
+# market ("bank") or to that player too ("creditor").
+# Official is "creditor"
+bankrupt_deeds = "bank"
 # a game this long is a draw
 max_rolls = 600
 

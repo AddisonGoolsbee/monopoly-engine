@@ -4,7 +4,7 @@ use crate::game::Game;
 use crate::net::{Net, PARAMS};
 use crate::options::{self, Act};
 use crate::rng::Rng;
-use crate::rules::Rules;
+use crate::rules::{Heir, Rules};
 use crate::search::{Ask, Book, best_offer};
 use crate::state::{Debt, NONE, State};
 use crate::trade::{Deal, seats, tradeable};
@@ -14,7 +14,7 @@ fn house() -> Rules {
     Rules::load("config.example.toml").unwrap()
 }
 fn official() -> Rules {
-    Rules { land_on_go: 200, free_parking_pot: false, auction: true, actions_before_roll: false, ..house() }
+    Rules { land_on_go: 200, free_parking_pot: false, auction: true, actions_before_roll: false, bankrupt_deeds: Heir::Creditor, ..house() }
 }
 fn give(r: &Rules, s: &mut State, p: usize, group: &str) {
     let g = r.group_names.iter().position(|n| n == group).unwrap();
@@ -106,6 +106,19 @@ fn bankruptcy_hands_over_deeds_and_goes_on() {
     s.settle(&r);
     assert!(!s.over() && !s.alive[0]);
     assert_eq!((s.owner[1], s.mort[1], s.next), (1, true, 1));
+}
+
+#[test]
+fn bankrupt_deeds_go_back_on_the_market() {
+    let r = house();
+    let mut s = State::new(&r, 0);
+    s.cash[0] = 10;
+    s.owner[1] = 0;
+    s.jail_cards[0] = 0;
+    s.debt = Debt { who: 0, to: 1, amount: 900 };
+    s.settle(&r);
+    assert_eq!((s.owner[1], s.mort[1], s.jail_cards[0]), (NONE, false, NONE));
+    assert_eq!((s.cash[0], s.cash[1]), (0, 1540), "the $10 and the $30 mortgage");
 }
 
 #[test]
