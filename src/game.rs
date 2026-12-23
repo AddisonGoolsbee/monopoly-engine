@@ -175,11 +175,8 @@ impl<'a> Game<'a> {
         }
         let mut q = p;
         loop {
-            // A pair's deals look the same from both ends, so off-turn players
-            // only speak up some of the time.
-            let speaks = q == p || self.rng.below(5) == 0;
             for _ in 0..self.r.trade.offers_per_turn {
-                if !speaks || self.s.over() || !self.offer(q) {
+                if self.s.over() || !self.offer(q) {
                     break;
                 }
             }
@@ -193,9 +190,21 @@ impl<'a> Game<'a> {
         }
     }
 
-    /// One offer and the haggling after it. True if a deal was struck.
+    /// Makes the best offer, then the next best to someone else if it's
+    /// refused. True if a deal was struck.
     fn offer(&mut self, p: usize) -> bool {
-        let Some(mut deal) = self.agents[p].propose(self.r, &self.s) else { return false };
+        let mut no = vec![];
+        while no.len() + 1 < self.s.players().count() {
+            let Some(deal) = self.agents[p].propose(self.r, &self.s, &no) else { return false };
+            if self.haggle(p, deal) {
+                return true;
+            }
+            no.push(deal.b);
+        }
+        false
+    }
+
+    fn haggle(&mut self, p: usize, mut deal: Deal) -> bool {
         self.tally.offers += 1;
         self.event(p, Event::Offer(&deal));
         let mut turn = deal.b;
@@ -323,7 +332,6 @@ impl<'a> Game<'a> {
             if let Some((w, bid)) = w {
                 t.owner[sp] = w as u8;
                 t.cash[w] -= bid;
-                t.deeds_version += 1;
             }
             t
         };

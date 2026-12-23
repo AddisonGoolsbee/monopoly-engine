@@ -161,7 +161,6 @@ pub fn buy(r: &Rules, s: &State, p: usize, sp: usize, out: &mut Vec<Opt>) {
         return;
     }
     t.owner[sp] = p as u8;
-    t.deeds_version += 1;
     out.push(Opt { act: Act::Buy(sp), state: t });
 }
 
@@ -174,7 +173,6 @@ pub fn buy_mortgaged(r: &Rules, s: &State, p: usize, sp: usize, out: &mut Vec<Op
         t.cash[p] -= cost;
         t.owner[sp] = p as u8;
         t.mort[sp] = false;
-        t.deeds_version += 1;
         out.push(Opt { act: Act::BuyMortgaged(sp), state: t });
     }
 }

@@ -73,7 +73,6 @@ impl Deal {
         if t.cash[self.a] < 0 || t.cash[self.b] < 0 {
             return None;
         }
-        t.deeds_version += 1;
         t.check_win(r);
         Some(t)
     }

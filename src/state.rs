@@ -33,8 +33,6 @@ pub struct State {
     pub hotels: i8,
     pub rolls: u32,
     pub debt: Debt,
-    /// Bumped whenever ownership changes.
-    pub deeds_version: u16,
 }
 
 impl State {
@@ -56,7 +54,6 @@ impl State {
             hotels: r.hotels,
             rolls: 0,
             debt: Debt::default(),
-            deeds_version: 0,
         }
     }
 
@@ -296,7 +293,6 @@ impl State {
                 *c = heir;
             }
         }
-        self.deeds_version += 1;
     }
 
     /// Bank never creates or loses houses, nobody holds negative cash.

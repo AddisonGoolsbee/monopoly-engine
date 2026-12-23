@@ -218,7 +218,7 @@ pub fn report(r: &Rules, net: &Arc<Net>, games: usize, threads: usize, seed: u64
 pub fn watch(r: &Rules, net: &Arc<Net>, seed: u64) {
     let (agents, rng) = table(r, net, seed);
     let odds = |s: &State| {
-        let v: Vec<String> = value(net, r, s)[..r.players].iter().map(|v| format!("{:.0}", v * 100.0)).collect();
+        let v: Vec<String> = value(net, r, s)[..r.players].iter().map(|v| format!("{:.2}", v * 100.0)).collect();
         format!("[{}]", v.join(" "))
     };
     let mut log = |s: &State, p: usize, e: Event| match e {

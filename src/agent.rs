@@ -34,7 +34,6 @@ pub struct Agent {
     /// Self-play noise. Zero when playing for real.
     pub explore: f32,
     rng: Rng,
-    seen: u16,
     said: Option<Deal>,
 }
 
@@ -88,7 +87,7 @@ impl Agent {
                 }
             }
         }
-        Agent { brain, me, style, explore, rng, seen: u16::MAX, said: None }
+        Agent { brain, me, style, explore, rng, said: None }
     }
 
     /// `must` marks a forced choice, where option 0 is not "do nothing".
@@ -133,20 +132,17 @@ impl Agent {
         }
     }
 
-    pub fn propose(&mut self, r: &Rules, s: &State) -> Option<Deal> {
+    /// The best offer to anyone who hasn't already turned one down in `no`.
+    pub fn propose(&mut self, r: &Rules, s: &State, no: &[usize]) -> Option<Deal> {
         let me = self.me;
         match self.brain.clone() {
             Brain::Random => None,
-            Brain::Bot => bot_propose(r, s, me),
+            Brain::Bot => bot_propose(r, s, me, no),
             Brain::Net(net) => {
-                if self.seen == s.deeds_version && s.debt.amount == 0 && self.rng.unit() > 0.05 {
-                    return None;
-                }
-                self.seen = s.deeds_version;
                 if self.explore > 0.0 && self.rng.unit() < 0.02 {
                     return self.random_deal(r, s);
                 }
-                let mut others: Vec<usize> = s.players().filter(|&q| q != me).collect();
+                let mut others: Vec<usize> = s.players().filter(|&q| q != me && !no.contains(&q)).collect();
                 if self.explore > 0.0 {
                     self.rng.shuffle(&mut others);
                     others.truncate(2);
@@ -406,7 +402,7 @@ fn bot_gain(r: &Rules, s: &State, d: &Deal) -> f32 {
     get - lose - 0.5 * help.max(0.0) - d.cash as f32 - 10.0
 }
 
-fn bot_propose(r: &Rules, s: &State, me: usize) -> Option<Deal> {
+fn bot_propose(r: &Rules, s: &State, me: usize, no: &[usize]) -> Option<Deal> {
     let mine = tradeable(r, s, me);
     for g in 0..r.groups.len() {
         let missing: Vec<usize> = r.groups[g].iter().copied().filter(|&i| !s.owns(me, i)).collect();
@@ -415,7 +411,7 @@ fn bot_propose(r: &Rules, s: &State, me: usize) -> Option<Deal> {
         }
         let q = s.owner[missing[0]] as usize;
         let take = 1 << missing[0];
-        if tradeable(r, s, q) & take == 0 {
+        if no.contains(&q) || tradeable(r, s, q) & take == 0 {
             continue;
         }
         let mut gives: Vec<u64> = vec![0];
