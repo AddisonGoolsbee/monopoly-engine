@@ -1,9 +1,10 @@
-use crate::agent::{Agent, ROUNDS, Reply};
+use crate::agent::{Agent, Reply};
 use crate::options::{self, Act, Opt};
 use crate::rng::Rng;
 use crate::rules::{Card, Kind, Rules, SPACES};
 use crate::state::{DRAW, Debt, MAXP, NONE, POT, State};
-use crate::trade::Deal;
+use crate::search::Book;
+use crate::trade::{Deal, seats};
 
 #[derive(Default, Clone)]
 pub struct Tally {
@@ -26,6 +27,7 @@ pub struct Game<'a> {
     rng: Rng,
     decks: [Vec<u8>; 2],
     opts: Vec<Opt>,
+    book: Book,
 }
 
 pub enum Event<'e> {
@@ -57,6 +59,7 @@ impl<'a> Game<'a> {
             rng,
             decks,
             opts: Vec::with_capacity(64),
+            book: Book::default(),
         }
     }
 
@@ -170,7 +173,9 @@ impl<'a> Game<'a> {
     }
 
     fn trading(&mut self, p: usize) {
-        if self.r.trade.allow.is_empty() || self.s.over() {
+        // Looking for deals is most of the cost of a game, so training samples it.
+        let skip = self.trail.is_some() && self.rng.below(3) != 0;
+        if self.r.trade.allow.is_empty() || self.s.over() || skip {
             return;
         }
         let mut q = p;
@@ -190,47 +195,58 @@ impl<'a> Game<'a> {
         }
     }
 
-    /// Makes the best offer, then the next best to someone else if it's
-    /// refused. True if a deal was struck.
+    /// Makes the best offer, then the next best without whoever refused.
+    /// True if a deal was struck.
     fn offer(&mut self, p: usize) -> bool {
-        let mut no = vec![];
-        while no.len() + 1 < self.s.players().count() {
-            let Some(deal) = self.agents[p].propose(self.r, &self.s, &no) else { return false };
-            if self.haggle(p, deal) {
-                return true;
+        let mut no = 0u8;
+        while (no.count_ones() as usize) + 1 < self.s.players().count() {
+            let Some(deal) = self.agents[p].propose(self.r, &self.s, &mut self.book, no) else { return false };
+            match self.haggle(p, deal) {
+                None => return true,
+                Some(q) => no |= 1 << q,
             }
-            no.push(deal.b);
         }
         false
     }
 
-    fn haggle(&mut self, p: usize, mut deal: Deal) -> bool {
+    /// Goes around until everyone in the deal says yes to the same terms. A
+    /// counteroffer starts the count over. Returns whoever walked away.
+    fn haggle(&mut self, p: usize, mut deal: Deal) -> Option<usize> {
         self.tally.offers += 1;
         self.event(p, Event::Offer(&deal));
-        let mut turn = deal.b;
-        for round in 0..ROUNDS {
+        let first = deal;
+        let other = |d: &Deal| seats(d.members()).find(|&q| q != p).unwrap_or(p);
+        let mut yes = 1u8 << p;
+        let mut last = p;
+        let mut round = 0;
+        loop {
             if !deal.legal(self.r, &self.s) {
-                return false;
+                return Some(other(&first));
             }
-            match self.agents[turn].respond(self.r, &self.s, &deal, round) {
-                Reply::Accept => {
-                    let Some(t) = deal.apply(self.r, &self.s) else { return false };
-                    self.s = t;
-                    self.tally.deals += 1;
-                    self.event(turn, Event::Deal(&deal));
-                    return true;
+            let who = deal.members();
+            let Some(q) = (1..=MAXP).map(|d| (last + d) % MAXP).find(|&q| who & !yes & 1 << q != 0) else { break };
+            match self.agents[q].respond(self.r, &self.s, &mut self.book, &deal, round) {
+                Reply::Accept => yes |= 1 << q,
+                Reply::Reject => {
+                    self.event(q, Event::Refused);
+                    self.book.refuse(&self.s, &first);
+                    return Some(if q == p { other(&first) } else { q });
                 }
-                Reply::Reject => break,
                 Reply::Counter(d) => {
                     self.tally.counters += 1;
-                    self.event(turn, Event::Countered(&d));
-                    turn = if turn == d.a { d.b } else { d.a };
+                    self.event(q, Event::Countered(&d));
                     deal = d;
+                    yes = 1 << q;
+                    round += 1;
                 }
             }
+            last = q;
         }
-        self.event(turn, Event::Refused);
-        false
+        let Some(t) = deal.apply(self.r, &self.s) else { return Some(other(&first)) };
+        self.s = t;
+        self.tally.deals += 1;
+        self.event(last, Event::Deal(&deal));
+        None
     }
 
     fn jail(&mut self, p: usize) {
@@ -245,7 +261,16 @@ impl<'a> Game<'a> {
         self.s.pos[p] = (to % SPACES) as u8;
         if to >= SPACES {
             self.s.cash[p] += if to == SPACES { self.r.land_on_go } else { self.r.go_salary };
-            self.s.check_win(self.r);
+            self.repay(p);
+        }
+    }
+
+    /// Pays an installment on each loan.
+    fn repay(&mut self, p: usize) {
+        for q in 0..MAXP {
+            let due = (self.s.owes[p][q] as i32).min(self.r.trade.loan_payment);
+            self.s.owes[p][q] -= due as u16;
+            self.charge(p, due, q as u8);
         }
     }
 
@@ -277,7 +302,7 @@ impl<'a> Game<'a> {
     }
 
     pub fn land(&mut self, p: usize, dice: i32, card: Option<Card>) {
-        if self.s.over() {
+        if self.s.over() || !self.s.alive[p] {
             return;
         }
         let r = self.r;
@@ -290,7 +315,6 @@ impl<'a> Game<'a> {
             Kind::Parking => {
                 self.s.cash[p] += self.s.pot;
                 self.s.pot = 0;
-                self.s.check_win(r);
             }
             Kind::GoToJail => self.jail(p),
             Kind::Tax => self.charge(p, b.tax, pot),
@@ -305,15 +329,10 @@ impl<'a> Game<'a> {
                     }
                 }
                 o if o as usize == p => {}
-                _ if self.s.mort[sp] => {
-                    if r.buy_mortgaged_on_landing {
-                        options::buy_mortgaged(r, &self.s, p, sp, &mut self.opts);
-                        self.ask(p, false);
-                    }
-                }
+                _ if self.s.mort[sp] => {}
                 o => {
                     let rent = match card {
-                        Some(c) if b.kind == Kind::Utility => c.rent * dice * r.utility_multiplier,
+                        Some(c) if b.kind == Kind::Utility => c.rent * dice,
                         Some(c) => c.rent * self.s.rent(r, sp, dice),
                         None => self.s.rent(r, sp, dice),
                     };
@@ -391,7 +410,6 @@ impl<'a> Game<'a> {
             self.s.jail_cards[d] = p as u8;
         } else if c.money > 0 {
             self.s.cash[p] += c.money;
-            self.s.check_win(r);
         } else if c.money < 0 {
             self.charge(p, -c.money, pot);
         } else if c.each != 0 {

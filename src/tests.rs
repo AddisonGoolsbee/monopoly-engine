@@ -1,29 +1,22 @@
-use crate::agent::{Agent, Brain, outcome};
+use crate::agent::{Agent, Brain, outcome, value};
 use crate::features::{Features, extract};
 use crate::game::Game;
 use crate::net::{Net, PARAMS};
 use crate::options::{self, Act};
 use crate::rng::Rng;
-use crate::rules::Rules;
+use crate::rules::{Rules, TradeItem};
+use crate::search::{Ask, Book, best_offer};
 use crate::state::{Debt, NONE, State};
-use crate::trade::{Deal, tradeable};
+use crate::trade::{Deal, Loan, seats, tradeable};
 use std::sync::Arc;
 
-fn classic() -> Rules {
-    Rules { land_on_go: 200, free_parking_pot: false, auction: true, actions_before_roll: false, ..core() }
+fn house() -> Rules {
+    Rules::load("config.example.toml").unwrap()
 }
-fn core() -> Rules {
-    Rules::load("rules/core.toml").unwrap()
-}
-/// Every optional switch on, so they keep working while unused.
-fn all_on() -> Rules {
-    Rules {
-        utility_multiplier: 2,
-        money_victory: 4000,
-        end_on_first_bankruptcy: true,
-        buy_mortgaged_on_landing: true,
-        ..core()
-    }
+fn official() -> Rules {
+    let mut r = Rules { land_on_go: 200, free_parking_pot: false, auction: true, actions_before_roll: false, ..house() };
+    r.trade.allow.retain(|&x| x != TradeItem::Loan);
+    r
 }
 fn give(r: &Rules, s: &mut State, p: usize, group: &str) {
     let g = r.group_names.iter().position(|n| n == group).unwrap();
@@ -39,7 +32,7 @@ fn acts(r: &Rules, s: &State, p: usize, before: bool) -> Vec<Act> {
 
 #[test]
 fn rents() {
-    let r = classic();
+    let r = official();
     let mut s = State::new(&r, 0);
     s.owner[39] = 1;
     assert_eq!(s.rent(&r, 39, 7), 50);
@@ -53,7 +46,6 @@ fn rents() {
     }
     s.owner[12] = 3;
     assert_eq!(s.rent(&r, 12, 7), 28);
-    assert_eq!(s.rent(&all_on(), 12, 7), 56);
     s.mort[12] = true;
     assert_eq!(s.rent(&r, 12, 7), 0);
 }
@@ -61,7 +53,7 @@ fn rents() {
 #[test]
 fn landing_odds_match_known_figures() {
     // Published long-run odds put Illinois and the orange/red side on top.
-    let l = classic().landing;
+    let l = official().landing;
     let street = |i: usize| l[i];
     for cold in [1, 3, 6, 37] {
         assert!(street(24) > street(cold) * 1.2, "Illinois vs {cold}");
@@ -71,7 +63,7 @@ fn landing_odds_match_known_figures() {
 
 #[test]
 fn building_is_even_and_uses_bank_stock() {
-    let r = classic();
+    let r = official();
     let mut s = State::new(&r, 0);
     give(&r, &mut s, 0, "orange");
     s.cash[0] = 5000;
@@ -88,21 +80,8 @@ fn building_is_even_and_uses_bank_stock() {
 }
 
 #[test]
-fn cash_win() {
-    let r = all_on();
-    let mut s = State::new(&r, 0);
-    s.cash[2] = 3999;
-    s.check_win(&r);
-    assert!(!s.over());
-    s.cash[2] = 4000;
-    s.check_win(&r);
-    assert_eq!(s.winner, 2);
-}
-
-#[test]
 fn house_rules() {
-    let r = core();
-    assert!(r.free_parking_pot && !r.auction);
+    let r = house();
     let agents = (0..4).map(|p| Agent::new(Brain::Bot, p, 0.0, Rng::new(p as u64))).collect();
     let mut g = Game::new(&r, agents, Rng::new(1));
     g.s.pos[0] = 38;
@@ -120,21 +99,8 @@ fn house_rules() {
 }
 
 #[test]
-fn first_bankruptcy_can_end_it_with_richest_winning() {
-    let r = all_on();
-    let mut s = State::new(&r, 0);
-    s.cash = [100, 500, 900, 200, 0, 0];
-    give(&r, &mut s, 3, "darkblue");
-    s.debt = Debt { who: 0, to: 1, amount: 300 };
-    s.settle(&r);
-    assert!(!s.alive[0]);
-    assert_eq!(s.cash[1], 600);
-    assert_eq!(s.winner, 3);
-}
-
-#[test]
-fn classic_bankruptcy_hands_over_deeds_and_goes_on() {
-    let r = classic();
+fn bankruptcy_hands_over_deeds_and_goes_on() {
+    let r = official();
     let mut s = State::new(&r, 0);
     s.cash[0] = 10;
     s.owner[1] = 0;
@@ -146,32 +112,20 @@ fn classic_bankruptcy_hands_over_deeds_and_goes_on() {
 
 #[test]
 fn cannot_raise_cash_to_buy_after_the_roll() {
-    let mut s = State::new(&classic(), 0);
+    let mut s = State::new(&official(), 0);
     s.cash[0] = 300;
     s.owner[1] = 0;
     s.owner[37] = 0;
     let mut v = vec![];
-    options::buy(&classic(), &s, 0, 39, &mut v);
+    options::buy(&official(), &s, 0, 39, &mut v);
     assert_eq!(v.len(), 2);
-    options::buy(&core(), &s, 0, 39, &mut v);
+    options::buy(&house(), &s, 0, 39, &mut v);
     assert_eq!(v.len(), 1);
 }
 
 #[test]
-fn landing_on_mortgaged_deed_lets_you_take_it() {
-    let r = all_on();
-    let mut s = State::new(&r, 0);
-    s.owner[39] = 1;
-    s.mort[39] = true;
-    let mut v = vec![];
-    options::buy_mortgaged(&r, &s, 0, 39, &mut v);
-    let t = v[1].state;
-    assert_eq!((t.owner[39], t.mort[39], t.cash[0], t.cash[1]), (0, false, 1500 - 220, 1500));
-}
-
-#[test]
 fn trades_respect_bans() {
-    let r = all_on();
+    let r = official();
     let mut s = State::new(&r, 0);
     give(&r, &mut s, 0, "brown");
     s.owner[39] = 0;
@@ -179,23 +133,102 @@ fn trades_respect_bans() {
     assert_eq!(tradeable(&r, &s, 0), 1 << 1 | 1 << 3 | 1 << 39);
     s.level[1] = 1;
     assert_eq!(tradeable(&r, &s, 0), 1 << 39);
-    let d = Deal { a: 0, b: 1, give: 1 << 39, take: 1 << 5, cash: -100 };
-    let t = d.apply(&r, &s).unwrap();
+    let swap = Deal::EMPTY.send(39, 0, 1).send(5, 1, 0);
+    let t = swap.pay(1, 0, 100).apply(&r, &s).unwrap();
     assert_eq!((t.owner[39], t.owner[5], t.cash[0], t.cash[1]), (1, 0, 1600, 1400));
-    assert!(Deal { cash: 1501, ..d }.apply(&r, &s).is_none());
-    let bad = std::fs::read_to_string("rules/core.toml").unwrap().replace("\"jail_card\"", "\"rent_pass\"");
+    assert!(swap.pay(1, 0, 1501).apply(&r, &s).is_none());
+    assert!(!Deal::EMPTY.send(3, 0, 1).legal(&r, &s), "built group");
+    assert!(!Deal::EMPTY.pay(0, 1, 50).legal(&r, &s), "a gift is not a deal");
+    let iou = Deal { loan: Some(Loan { from: 1, to: 0, amount: 100 }), ..swap };
+    assert!(iou.legal(&house(), &s) && !iou.legal(&r, &s), "loans are a house rule");
+    let bad = std::fs::read_to_string("config.example.toml").unwrap().replace("\"jail_card\"", "\"rent_pass\"");
     let dir = std::env::temp_dir().join("monopoly-engine-test");
-    std::fs::create_dir_all(&dir).unwrap();
-    for f in ["board.toml", "cards.toml"] {
-        std::fs::copy(format!("rules/{f}"), dir.join(f)).unwrap();
+    std::fs::create_dir_all(dir.join("rules")).unwrap();
+    for f in ["rules/board.toml", "rules/cards.toml"] {
+        std::fs::copy(f, dir.join(f)).unwrap();
     }
     std::fs::write(dir.join("bad.toml"), bad).unwrap();
-    assert!(Rules::load(dir.join("bad.toml").to_str().unwrap()).is_err());
+    assert!(Rules::load(dir.join("bad.toml").to_str().unwrap()).err().unwrap().contains("rent_pass"));
+}
+
+#[test]
+fn three_way_deal_moves_everything_at_once() {
+    let r = official();
+    let mut s = State::new(&r, 0);
+    (s.owner[1], s.owner[6], s.owner[11]) = (0, 1, 2);
+    let d = Deal::EMPTY.send(1, 0, 1).send(6, 1, 2).send(11, 2, 0).pay(0, 2, 50);
+    assert_eq!(d.members(), 0b111);
+    assert!(d.legal(&r, &s));
+    let t = d.apply(&r, &s).unwrap();
+    assert_eq!((t.owner[1], t.owner[6], t.owner[11]), (1, 2, 0));
+    assert_eq!(t.cash[..3], [1450, 1500, 1550]);
+    let mut two = official();
+    two.trade.max_players = 2;
+    assert!(!d.legal(&two, &s));
+}
+
+#[test]
+fn loans_get_paid_at_go() {
+    let r = house();
+    let agents = (0..4).map(|p| Agent::new(Brain::Bot, p, 0.0, Rng::new(p as u64))).collect();
+    let mut g = Game::new(&r, agents, Rng::new(1));
+    let d = Deal { loan: Some(Loan { from: 0, to: 1, amount: 300 }), ..Deal::EMPTY.pay(1, 0, 250) };
+    g.s = d.apply(&r, &g.s).unwrap();
+    assert_eq!((g.s.cash[0], g.s.cash[1], g.s.owed_by(0)), (1750, 1250, 300));
+    for (cash, lender, owed) in [(1750, 1450, 100), (1850, 1550, 0), (2050, 1550, 0)] {
+        g.s.pos[0] = 38;
+        g.advance(0, 3);
+        assert_eq!((g.s.cash[0], g.s.cash[1], g.s.owed_by(0)), (cash, lender, owed));
+    }
+    let big = Deal { loan: Some(Loan { from: 0, to: 1, amount: r.trade.loan_limit + 5 }), ..Deal::EMPTY };
+    assert!(big.apply(&r, &g.s).is_none());
+    // Going broke cancels what you owe. What you're owed goes to whoever broke you.
+    g.s.owes[0][1] = 80;
+    g.s.owes[2][0] = 90;
+    g.s.cash[0] = 0;
+    g.s.debt = Debt { who: 0, to: 3, amount: 500 };
+    g.s.settle(&r);
+    assert_eq!((g.s.owed_by(0), g.s.owes[2][3]), (0, 90));
+}
+
+/// Three players each hold what the next one needs, and the fourth is ahead.
+fn triangle(r: &Rules) -> State {
+    let mut s = State::new(r, 0);
+    for (g, a, b) in [("orange", 0, 1), ("red", 1, 2), ("lightblue", 2, 0)] {
+        let g = r.group_names.iter().position(|n| n == g).unwrap();
+        for (i, &sp) in r.groups[g].iter().enumerate() {
+            s.owner[sp] = if i == 0 { b } else { a };
+        }
+    }
+    give(r, &mut s, 3, "rail");
+    give(r, &mut s, 3, "darkblue");
+    s
+}
+
+#[test]
+fn search_finds_deals_that_pay_everyone() {
+    let r = house();
+    let net = Net::load("models/example.bin").unwrap();
+    let s = triangle(&r);
+    let before = value(&net, &r, &s);
+    let mut found = 0;
+    for me in 0..3 {
+        let ask = Ask { net: &net, r: &r, s: &s, me, share: 0.5, with: 0b1111 };
+        let Some(d) = best_offer(&ask, &mut Book::default(), &mut Rng::new(1)) else { continue };
+        println!("P{me}: {}", d.describe(&r));
+        assert!(d.legal(&r, &s), "{}", d.describe(&r));
+        let after = value(&net, &r, &d.apply(&r, &s).unwrap());
+        for p in seats(d.members()) {
+            assert!(after[p] > before[p], "{} hurts P{p}", d.describe(&r));
+        }
+        found += 1;
+    }
+    assert_eq!(found, 3);
 }
 
 #[test]
 fn jail_exit_only_before_the_roll() {
-    let r = classic();
+    let r = official();
     let mut s = State::new(&r, 0);
     s.jail[0] = 1;
     assert!(acts(&r, &s, 0, true).contains(&Act::PayJail));
@@ -204,7 +237,7 @@ fn jail_exit_only_before_the_roll() {
 
 #[test]
 fn random_and_bot_games_keep_the_books() {
-    for r in [classic(), core(), all_on()] {
+    for r in [official(), house()] {
         for seed in 0..400 {
             let kind = if seed % 2 == 0 { Brain::Random } else { Brain::Bot };
             let agents = (0..4).map(|p| Agent::new(kind.clone(), p, 0.0, Rng::new(seed * 9 + p as u64))).collect();
@@ -232,7 +265,7 @@ fn random_and_bot_games_keep_the_books() {
 
 #[test]
 fn gradients_match_finite_differences() {
-    let r = classic();
+    let r = official();
     let mut s = State::new(&r, 1);
     give(&r, &mut s, 2, "red");
     s.owner[5] = 0;
@@ -264,7 +297,7 @@ fn gradients_match_finite_differences() {
 
 #[test]
 fn net_games_finish_and_replay_the_same() {
-    let r = all_on();
+    let r = house();
     let net = Arc::new(Net::new(5));
     let play = || {
         let agents = (0..4).map(|p| Agent::new(Brain::Net(net.clone()), p, 0.0, Rng::new(p as u64))).collect();

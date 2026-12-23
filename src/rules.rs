@@ -5,22 +5,18 @@ use std::path::Path;
 pub const SPACES: usize = 40;
 pub const GROUPS: usize = 10;
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 struct RuleFile {
+    board: String,
+    cards: String,
     players: usize,
     start_cash: i32,
     go_salary: i32,
     land_on_go: i32,
     free_parking_pot: bool,
     auction: bool,
-    utility_multiplier: i32,
-    price_multiplier: f32,
-    money_victory: i32,
-    end_on_first_bankruptcy: bool,
     actions_before_roll: bool,
-    buy_mortgaged_on_landing: bool,
-    rent_while_in_jail: bool,
     jail_fine: i32,
     jail_turns: u8,
     houses: i8,
@@ -29,12 +25,18 @@ struct RuleFile {
     trade: TradeRules,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct TradeRules {
     pub allow: Vec<TradeItem>,
     pub anyone_can_offer: bool,
     pub offers_per_turn: u32,
+    /// Most players in one deal.
+    pub max_players: u32,
+    /// Paid back on each loan every time the borrower passes GO.
+    pub loan_payment: i32,
+    /// Most a player can owe in total.
+    pub loan_limit: i32,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -43,14 +45,15 @@ pub enum TradeItem {
     Property,
     Cash,
     JailCard,
+    Loan,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Debug)]
 struct BoardFile {
     space: Vec<SpaceFile>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 struct SpaceFile {
     name: String,
@@ -81,13 +84,13 @@ pub enum Kind {
     GoToJail,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Debug)]
 struct CardFile {
     chance: Vec<Card>,
     chest: Vec<Card>,
 }
 
-#[derive(Deserialize, Clone, Copy, Default)]
+#[derive(Deserialize, Clone, Copy, Default, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct Card {
     pub go: Option<u8>,
@@ -125,18 +128,15 @@ impl Space {
 
 #[derive(Clone)]
 pub struct Rules {
+    /// Changes with any rule except the table size, so a net knows what it was trained on.
+    pub id: u64,
     pub players: usize,
     pub start_cash: i32,
     pub go_salary: i32,
     pub land_on_go: i32,
     pub free_parking_pot: bool,
     pub auction: bool,
-    pub utility_multiplier: i32,
-    pub money_victory: i32,
-    pub end_on_first_bankruptcy: bool,
     pub actions_before_roll: bool,
-    pub buy_mortgaged_on_landing: bool,
-    pub rent_while_in_jail: bool,
     pub jail_fine: i32,
     pub jail_turns: u8,
     pub houses: i8,
@@ -154,17 +154,24 @@ pub struct Rules {
     pub landing: [f32; SPACES],
 }
 
+fn fnv(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
+}
+
 impl Rules {
     pub fn load(path: &str) -> Result<Self, String> {
-        let dir = Path::new(path).parent().unwrap_or(Path::new("."));
         let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
         let err = |p: &Path, e: toml::de::Error| format!("{}: {e}", p.display());
         let path = Path::new(path);
-        let f: RuleFile = toml::from_str(&read(path)?).map_err(|e| err(path, e))?;
-        let bp = dir.join("board.toml");
+        let dir = path.parent().unwrap_or(Path::new("."));
+        let mut f: RuleFile = toml::from_str(&read(path)?).map_err(|e| err(path, e))?;
+        let (bp, cp) = (dir.join(&f.board), dir.join(&f.cards));
         let b: BoardFile = toml::from_str(&read(&bp)?).map_err(|e| err(&bp, e))?;
-        let cp = dir.join("cards.toml");
         let c: CardFile = toml::from_str(&read(&cp)?).map_err(|e| err(&cp, e))?;
+        let players = std::mem::take(&mut f.players);
+        (f.board, f.cards) = Default::default();
+        let id = fnv(&format!("{f:?}{b:?}{c:?}"));
+        f.players = players;
         if b.space.len() != SPACES {
             return Err(format!("board needs {SPACES} spaces, has {}", b.space.len()));
         }
@@ -197,7 +204,7 @@ impl Rules {
                 name: s.name,
                 kind: s.kind,
                 group,
-                price: (s.price as f32 * f.price_multiplier).round() as i32,
+                price: s.price,
                 mortgage: s.price / 2,
                 house: s.house,
                 rent,
@@ -210,6 +217,7 @@ impl Rules {
         let jail_space = board.iter().position(|s| s.kind == Kind::Jail).ok_or("board has no jail")?;
         let deeds = (0..SPACES).filter(|&i| board[i].ownable()).collect();
         let mut r = Rules {
+            id,
             deeds,
             players: f.players,
             start_cash: f.start_cash,
@@ -217,12 +225,7 @@ impl Rules {
             land_on_go: f.land_on_go,
             free_parking_pot: f.free_parking_pot,
             auction: f.auction,
-            utility_multiplier: f.utility_multiplier,
-            money_victory: f.money_victory,
-            end_on_first_bankruptcy: f.end_on_first_bankruptcy,
             actions_before_roll: f.actions_before_roll,
-            buy_mortgaged_on_landing: f.buy_mortgaged_on_landing,
-            rent_while_in_jail: f.rent_while_in_jail,
             jail_fine: f.jail_fine,
             jail_turns: f.jail_turns,
             houses: f.houses,

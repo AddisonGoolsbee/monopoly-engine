@@ -2,14 +2,15 @@ use crate::features::{Features, extract};
 use crate::net::{HOLD, Net, OPEN, STYLES};
 use crate::options::{Act, Opt};
 use crate::rng::Rng;
-use crate::rules::{Kind, Rules, SPACES};
+use crate::rules::{Kind, Rules, SPACES, TradeItem};
+use crate::search::{Ask, Book, best_offer, price};
 use crate::state::{DRAW, MAXP, NONE, State};
-use crate::trade::{Deal, bits, tradeable};
+use crate::trade::{Deal, Loan, bits, seats, tradeable};
 use std::sync::Arc;
 
 pub const ROUNDS: usize = 4;
 /// Smallest gain in win odds worth shaking hands over.
-const EDGE: f32 = 0.004;
+pub const EDGE: f32 = 0.004;
 /// Smallest gain worth acting on. Below this it's net noise.
 const NUDGE: f32 = 0.002;
 
@@ -133,7 +134,7 @@ impl Agent {
     }
 
     /// The best offer to anyone who hasn't already turned one down in `no`.
-    pub fn propose(&mut self, r: &Rules, s: &State, no: &[usize]) -> Option<Deal> {
+    pub fn propose(&mut self, r: &Rules, s: &State, book: &mut Book, no: u8) -> Option<Deal> {
         let me = self.me;
         match self.brain.clone() {
             Brain::Random => None,
@@ -142,51 +143,47 @@ impl Agent {
                 if self.explore > 0.0 && self.rng.unit() < 0.02 {
                     return self.random_deal(r, s);
                 }
-                let mut others: Vec<usize> = s.players().filter(|&q| q != me && !no.contains(&q)).collect();
-                if self.explore > 0.0 {
-                    self.rng.shuffle(&mut others);
-                    others.truncate(2);
-                }
-                let share = OPEN[self.style / STYLES];
-                self.said = self.search(&net, r, s, &others, share);
+                let with = s.players().fold(0, |m, p| m | 1 << p) & !no;
+                let ask = Ask { net: &net, r, s, me, share: OPEN[self.style / STYLES], with };
+                self.said = best_offer(&ask, book, &mut self.rng);
                 self.said
             }
         }
     }
 
-    pub fn respond(&mut self, r: &Rules, s: &State, deal: &Deal, round: usize) -> Reply {
+    pub fn respond(&mut self, r: &Rules, s: &State, book: &mut Book, deal: &Deal, round: usize) -> Reply {
         let me = self.me;
-        let deal = deal.from(me);
         match self.brain.clone() {
             Brain::Random => {
                 if self.rng.unit() < 0.3 { Reply::Accept } else { Reply::Reject }
             }
             Brain::Bot => {
-                if bot_gain(r, s, &deal) > 0.0 { Reply::Accept } else { Reply::Reject }
+                if bot_gain(r, s, deal, me) > 0.0 { Reply::Accept } else { Reply::Reject }
             }
             Brain::Net(net) => {
                 let Some(t) = deal.apply(r, s) else { return Reply::Reject };
+                let who = deal.members();
                 let v0 = value(&net, r, s);
                 let v1 = value(&net, r, &t);
-                let (mine, theirs) = (v1[me] - v0[me], v1[deal.b] - v0[deal.b]);
+                let mine = v1[me] - v0[me];
                 if self.explore > 0.0 && mine > -0.1 && self.rng.unit() < 0.02 {
                     return Reply::Accept;
                 }
                 let (open, hold) = (OPEN[self.style / STYLES], HOLD[self.style % STYLES]);
                 let late = round as f32 / (ROUNDS - 1) as f32;
                 let floor = open.max(hold) + (hold - open.max(hold)) * late;
-                let joint = mine + theirs;
-                if mine > EDGE && mine >= floor * joint {
+                let joint: f32 = seats(who).map(|p| v1[p] - v0[p]).sum();
+                if mine > EDGE && mine >= floor * 2.0 / who.count_ones() as f32 * joint {
                     return Reply::Accept;
                 }
                 if round + 1 >= ROUNDS {
                     return Reply::Reject;
                 }
-                let same = solve_cash(&net, r, s, &deal, &v0, floor).map(|(d, _)| d);
-                let counter = if same.is_none() && round == 0 {
-                    self.search(&net, r, s, &[deal.b], floor)
-                } else {
-                    same
+                let ask = Ask { net: &net, r, s, me, share: floor, with: who };
+                let loan = deal.loan.filter(|l| who.count_ones() == 2 && deal.cash[l.from] >= 0).map(|l| (l.from, l.to, deal.cash[l.from]));
+                let counter = match price(&ask, &v0, deal, who, loan, (deal.paid(), [0.0003; MAXP])) {
+                    None if round == 0 => best_offer(&ask, book, &mut self.rng),
+                    same => same.map(|x| x.deal),
                 };
                 match counter {
                     Some(d) if self.said != Some(d) => {
@@ -199,134 +196,29 @@ impl Agent {
         }
     }
 
+    /// Something no net would think of, so training sees what happens next.
     fn random_deal(&mut self, r: &Rules, s: &State) -> Option<Deal> {
         let me = self.me;
-        let others: Vec<usize> = s.players().filter(|&q| q != me).collect();
-        let q = others[self.rng.below(others.len())];
-        let mut one = |p: usize| {
+        let mut ring: Vec<usize> = s.players().filter(|&q| q != me).collect();
+        self.rng.shuffle(&mut ring);
+        ring.truncate(1 + self.rng.below(2));
+        ring.push(me);
+        let mut d = Deal::EMPTY;
+        for (i, &p) in ring.iter().enumerate() {
             let v: Vec<usize> = bits(tradeable(r, s, p)).collect();
-            if v.is_empty() { 0 } else { 1 << v[self.rng.below(v.len())] }
-        };
-        let d = Deal { a: me, b: q, give: one(me), take: one(q), cash: 0 };
-        let cash = (self.rng.normal() * 150.0 / 10.0) as i32 * 10;
-        let d = Deal { cash, ..d };
+            if !v.is_empty() {
+                d = d.send(v[self.rng.below(v.len())], p, ring[(i + 1) % ring.len()]);
+            }
+        }
+        let cash = (self.rng.normal() * 15.0) as i32 * 10;
+        d = d.pay(me, ring[0], cash);
+        if r.allows(TradeItem::Loan) && self.rng.below(3) == 0 {
+            let amount = 50 * (1 + self.rng.below(8)) as i32;
+            let (from, to) = if self.rng.below(2) == 0 { (me, ring[0]) } else { (ring[0], me) };
+            d.loan = Some(Loan { from, to, amount });
+        }
         (d.legal(r, s) && d.apply(r, s).is_some()).then_some(d)
     }
-
-    /// Looks for the swap the net says gains the pair the most, then prices it.
-    fn search(&mut self, net: &Net, r: &Rules, s: &State, with: &[usize], share: f32) -> Option<Deal> {
-        let me = self.me;
-        let v0 = value(net, r, s);
-        let mine: Vec<usize> = bits(tradeable(r, s, me)).collect();
-        let mut top: Vec<(f32, Deal)> = vec![];
-        let joint = |d: &Deal| {
-            d.apply(r, s).map_or(-1.0, |t| {
-                let v = value(net, r, &t);
-                v[me] + v[d.b] - v0[me] - v0[d.b]
-            })
-        };
-        for &q in with {
-            let theirs: Vec<usize> = bits(tradeable(r, s, q)).collect();
-            let base = Deal { a: me, b: q, give: 0, take: 0, cash: 0 };
-            let give: Vec<(f32, u64)> =
-                mine.iter().map(|&x| (joint(&Deal { give: 1 << x, ..base }), 1 << x)).collect();
-            let take: Vec<(f32, u64)> =
-                theirs.iter().map(|&x| (joint(&Deal { take: 1 << x, ..base }), 1 << x)).collect();
-            let mut pairs: Vec<(f32, u64, u64)> = vec![];
-            for &(a, g) in &give {
-                for &(b, t) in &take {
-                    pairs.push((a + b + self.rng.unit() * 0.005, g, t));
-                }
-            }
-            pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
-            top.extend(give.iter().map(|&(j, g)| (j, Deal { give: g, ..base })));
-            top.extend(take.iter().map(|&(j, t)| (j, Deal { take: t, ..base })));
-            for &(_, give, take) in pairs.iter().take(6) {
-                let d = Deal { give, take, ..base };
-                top.push((joint(&d), d));
-            }
-        }
-        top.retain(|t| t.0 > 2.0 * EDGE);
-        top.sort_by(|a, b| b.0.total_cmp(&a.0));
-        top.truncate(2);
-        let mut best: Option<(f32, Deal)> = None;
-        for (mut score, mut d) in top {
-            for _ in 0..1 {
-                let rest = [(true, tradeable(r, s, me) & !d.give), (false, tradeable(r, s, d.b) & !d.take)];
-                let mut better: Option<(f32, Deal)> = None;
-                for (own, m) in rest {
-                    for x in bits(m) {
-                        let mut e = d;
-                        if own {
-                            e.give |= 1 << x;
-                        } else {
-                            e.take |= 1 << x;
-                        }
-                        let j = joint(&e);
-                        if j > better.map_or(score + 2.0 * EDGE, |b| b.0) {
-                            better = Some((j, e));
-                        }
-                    }
-                }
-                match better {
-                    Some((j, e)) => (score, d) = (j, e),
-                    None => break,
-                }
-            }
-            if let Some((d, gain)) = solve_cash(net, r, s, &d, &v0, share)
-                && best.is_none_or(|b| gain > b.0)
-            {
-                best = Some((gain, d));
-            }
-        }
-        best.map(|b| b.1)
-    }
-}
-
-/// Finds the cash that leaves `d.a` with `share` of the joint gain.
-fn solve_cash(net: &Net, r: &Rules, s: &State, d: &Deal, v0: &[f32; MAXP], share: f32) -> Option<(Deal, f32)> {
-    let gains = |cash: i32| {
-        let e = Deal { cash, ..*d };
-        e.apply(r, s).map(|t| {
-            let v = value(net, r, &t);
-            (v[d.a] - v0[d.a], v[d.b] - v0[d.b])
-        })
-    };
-    let ok = |cash: i32| gains(cash).filter(|g| g.0 > EDGE && g.1 > EDGE);
-    let done = |cash: i32, g: (f32, f32)| (Deal { cash, ..*d }, g.0);
-    if !r.allows(crate::rules::TradeItem::Cash) {
-        return ok(0).map(|g| done(0, g));
-    }
-    // The gap to the wanted split is close to linear in cash, so false
-    // position lands in a few tries.
-    let gap = |g: (f32, f32)| g.0 - share * (g.0 + g.1);
-    let (mut lo, mut hi) = (-s.cash[d.b], s.cash[d.a]);
-    let (mut x, mut slope) = (0, -0.0003);
-    let mut best: Option<(f32, i32, (f32, f32))> = None;
-    let mut last: Option<(i32, f32)> = None;
-    for _ in 0..4 {
-        let Some(g) = gains(x) else { break };
-        let e = gap(g);
-        if g.0 > EDGE && g.1 > EDGE && best.is_none_or(|b| e.abs() < b.0) {
-            best = Some((e.abs(), x, g));
-        }
-        if e.abs() < 0.003 {
-            break;
-        }
-        if e > 0.0 { lo = lo.max(x) } else { hi = hi.min(x) }
-        if let Some((x0, e0)) = last
-            && x != x0
-        {
-            slope = ((e - e0) / (x - x0) as f32).clamp(-0.003, -0.00005);
-        }
-        last = Some((x, e));
-        let next = ((x as f32 - e / slope) as i32).clamp(lo, hi).div_euclid(5) * 5;
-        if next == x {
-            break;
-        }
-        x = next;
-    }
-    best.map(|(_, x, g)| done(x, g))
 }
 
 fn completes(r: &Rules, s: &State, p: usize, sp: usize) -> bool {
@@ -347,8 +239,7 @@ fn bot_pick(r: &Rules, opts: &[Opt], p: usize, must: bool) -> usize {
     for (i, o) in opts.iter().enumerate() {
         let left = o.state.cash[p];
         let score = match o.act {
-            Act::CashOut => 1e6,
-            Act::Buy(sp) | Act::BuyMortgaged(sp) if left >= 100 || completes(r, now, p, sp) => 100.0,
+            Act::Buy(sp) if left >= 100 || completes(r, now, p, sp) => 100.0,
             Act::Bid(sp, b) => {
                 let cap = r.board[sp].price as f32 * if completes(r, now, p, sp) { 1.6 } else { 1.0 };
                 if b as f32 <= cap && left >= 50 { 100.0 - b as f32 / 1e4 } else { -1.0 }
@@ -391,18 +282,26 @@ fn bot_worth(r: &Rules, s: &State, p: usize, mask: u64) -> f32 {
         .sum()
 }
 
-fn bot_gain(r: &Rules, s: &State, d: &Deal) -> f32 {
-    let (a, b) = (d.a, d.b);
-    let get = bot_worth(r, s, a, d.take);
-    let lose = bot_worth(r, s, a, d.give);
-    let help = bot_worth(r, s, b, d.give) - bits(d.give).filter(|&x| x < SPACES).map(|x| r.board[x].price as f32).sum::<f32>();
-    if s.cash[a] - d.cash < 100 && d.cash > 0 {
+fn bot_gain(r: &Rules, s: &State, d: &Deal, me: usize) -> f32 {
+    let part = |f: &dyn Fn(usize) -> bool| bits(d.moves).filter(|&x| f(x)).fold(0u64, |m, x| m | 1 << x);
+    let to = |p: usize| part(&|x| d.to[x] as usize == p);
+    let get = bot_worth(r, s, me, to(me));
+    let lose = bot_worth(r, s, me, part(&|x| d.from[x] as usize == me));
+    let help: f32 = seats(d.members())
+        .filter(|&q| q != me)
+        .map(|q| {
+            let list: f32 = bits(to(q)).filter(|&x| x < SPACES).map(|x| r.board[x].price as f32).sum();
+            (bot_worth(r, s, q, to(q)) - list).max(0.0)
+        })
+        .sum();
+    let iou = d.loan.map_or(0.0, |l| if l.from == me { -l.amount as f32 } else if l.to == me { 0.7 * l.amount as f32 } else { 0.0 });
+    if s.cash[me] + d.cash[me] < 100 && d.cash[me] < 0 {
         return -1.0;
     }
-    get - lose - 0.5 * help.max(0.0) - d.cash as f32 - 10.0
+    get - lose - 0.5 * help + d.cash[me] as f32 + iou - 10.0
 }
 
-fn bot_propose(r: &Rules, s: &State, me: usize, no: &[usize]) -> Option<Deal> {
+fn bot_propose(r: &Rules, s: &State, me: usize, no: u8) -> Option<Deal> {
     let mine = tradeable(r, s, me);
     for g in 0..r.groups.len() {
         let missing: Vec<usize> = r.groups[g].iter().copied().filter(|&i| !s.owns(me, i)).collect();
@@ -410,16 +309,16 @@ fn bot_propose(r: &Rules, s: &State, me: usize, no: &[usize]) -> Option<Deal> {
             continue;
         }
         let q = s.owner[missing[0]] as usize;
-        let take = 1 << missing[0];
-        if no.contains(&q) || tradeable(r, s, q) & take == 0 {
+        if no >> q & 1 == 1 || tradeable(r, s, q) >> missing[0] & 1 == 0 {
             continue;
         }
-        let mut gives: Vec<u64> = vec![0];
-        gives.extend(bits(mine).filter(|&x| x < SPACES && r.board[x].group != g).map(|x| 1 << x));
-        for give in gives {
+        let ask = Deal::EMPTY.send(missing[0], q, me);
+        let mut swaps = vec![ask];
+        swaps.extend(bits(mine).filter(|&x| x < SPACES && r.board[x].group != g).map(|x| ask.send(x, me, q)));
+        for swap in swaps {
             for cash in [0, 100, 200, 300, 500] {
-                let d = Deal { a: me, b: q, give, take, cash };
-                if d.legal(r, s) && d.apply(r, s).is_some() && bot_gain(r, s, &d) > 0.0 && bot_gain(r, s, &d.flip()) > 0.0 {
+                let d = swap.pay(me, q, cash);
+                if d.legal(r, s) && d.apply(r, s).is_some() && bot_gain(r, s, &d, me) > 0.0 && bot_gain(r, s, &d, q) > 0.0 {
                     return Some(d);
                 }
             }

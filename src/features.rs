@@ -1,7 +1,7 @@
-use crate::rules::{GROUPS, Rules, SPACES};
+use crate::rules::{GROUPS, Kind, Rules, SPACES};
 use crate::state::{MAXP, NONE, State};
 
-const SCALARS: usize = 28;
+const SCALARS: usize = 32;
 const POS: usize = SCALARS;
 const OWN: usize = POS + SPACES;
 const MORT: usize = OWN + SPACES;
@@ -109,11 +109,15 @@ pub fn extract(r: &Rules, s: &State, f: &mut Features) {
     let mut owed = [[0f32; MAXP]; MAXP];
     for p in s.players() {
         let (mut exp, mut worst, mut short, mut bust) = (0.0, 0, 0.0, 0.0);
+        let mut pot = 0.0;
         let leave = if s.jail[p] > 0 { 1.0 / 6.0 } else { 1.0 };
         for d in 2..=12 {
             let mut sp = s.pos[p] as usize + d;
             if sp >= SPACES {
                 sp -= SPACES;
+            }
+            if r.board[sp].kind == Kind::Parking {
+                pot = TWO_DICE[d] * leave * s.pot as f32 / 50.0;
             }
             let o = s.owner[sp];
             if rent[sp] == 0 || o as usize == p {
@@ -139,11 +143,14 @@ pub fn extract(r: &Rules, s: &State, f: &mut Features) {
         a.push(2, (cash / 100.0).min(1.0));
         a.push(3, (cash / 300.0).min(1.0));
         a.push(4, (cash / 800.0).min(1.0));
-        if r.money_victory > 0 {
-            let x = (cash / r.money_victory as f32).min(1.0);
-            a.push(5, x * x);
-            a.push(6, ((s.cash[p] + raise[p]) as f32 / r.money_victory as f32).min(1.2));
-        }
+        let next = |from: usize, to: usize| (s.owes[from][to] as i32).min(r.trade.loan_payment) as f32;
+        let owed_me = |q: usize| s.owes[q][p] as i32;
+        a.push(5, s.owed_by(p) as f32 / 500.0);
+        a.push(6, s.players().map(owed_me).sum::<i32>() as f32 / 500.0);
+        a.push(28, s.players().map(|q| next(p, q)).sum::<f32>() / 200.0);
+        a.push(29, s.players().map(|q| next(q, p)).sum::<f32>() / 200.0);
+        a.push(30, s.players().map(|q| owed_me(q).min(s.cash[q] + raise[q])).sum::<i32>() as f32 / 500.0);
+        a.push(31, pot);
         a.push(7, worth[p] as f32 / 3000.0);
         a.push(8, raise[p] as f32 / 1500.0);
         a.push(9, (worth[p] - best_other) as f32 / 2000.0);

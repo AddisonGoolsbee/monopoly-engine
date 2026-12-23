@@ -160,6 +160,7 @@ pub fn duel(r: &Rules, a: &Brain, b: &Brain, games: usize, threads: usize, seed:
 pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
     let tables: Vec<Rules> = o.tables.iter().map(|&n| r.seat(n)).collect();
     let mut net = start.unwrap_or_else(|| Net::new(o.seed));
+    net.rules = r.id;
     let mut adam = Adam::default();
     let mut rng = Rng::new(o.seed ^ 0xABCD);
     let mut pool: Vec<Sample> = vec![];
@@ -177,16 +178,16 @@ pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
         if t >= report || done >= 1.0 {
             let now = Arc::new(net.clone());
             let brain = Brain::Net(now.clone());
-            let (p, e) = duel(r, &brain, &Brain::Bot, 500, o.threads, 99);
+            let (p, e) = duel(r, &brain, &Brain::Bot, 400, o.threads, 99);
             print!("{t:>6.1} {:>9}  vs bot {:.1}% +-{:.1}", net.games, p * 100.0, e * 100.0);
             if let Some((then, n)) = past.iter().rev().find(|x| x.0 <= t / 2.0) {
-                let (p, e) = duel(r, &brain, &Brain::Net(Arc::clone(n)), 1000, o.threads, 99);
+                let (p, e) = duel(r, &brain, &Brain::Net(Arc::clone(n)), 600, o.threads, 99);
                 print!("  vs itself at {then:.1} min {:.1}% +-{:.1}", p * 100.0, e * 100.0);
             }
             println!();
             past.push((t, now));
             net.save(&o.out).unwrap();
-            report = if t < 1.0 { t + 0.25 } else { t + (o.minutes / 15.0).max(1.0) };
+            report = if t < 1.0 { t + 0.5 } else { t + (o.minutes / 15.0).max(1.0) };
         }
         if done >= 1.0 {
             return net;

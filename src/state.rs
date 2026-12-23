@@ -29,6 +29,8 @@ pub struct State {
     pub level: [u8; SPACES],
     pub mort: [bool; SPACES],
     pub pot: i32,
+    /// `owes[a][b]` is what `a` still has to pay `b` on loans.
+    pub owes: [[u16; MAXP]; MAXP],
     pub houses: i8,
     pub hotels: i8,
     pub rolls: u32,
@@ -50,6 +52,7 @@ impl State {
             level: [0; SPACES],
             mort: [false; SPACES],
             pot: 0,
+            owes: [[0; MAXP]; MAXP],
             houses: r.houses,
             hotels: r.hotels,
             rolls: 0,
@@ -100,29 +103,23 @@ impl State {
 
     /// Rent when the owner is known to hold `held` of the group.
     pub fn rent_with(&self, r: &Rules, sp: usize, dice: i32, held: usize) -> i32 {
-        let o = self.owner[sp];
         if self.mort[sp] {
             return 0;
         }
         let s = &r.board[sp];
-        let o = o as usize;
-        if !r.rent_while_in_jail && self.jail[o] > 0 {
-            return 0;
-        }
         match s.kind {
             Kind::Street => {
                 let l = self.level[sp] as usize;
                 if l == 0 && held == r.groups[s.group].len() { 2 * s.rent[0] } else { s.rent[l] }
             }
             Kind::Rail => s.rent[held - 1],
-            Kind::Utility => s.rent[held - 1] * dice * r.utility_multiplier,
+            Kind::Utility => s.rent[held - 1] * dice,
             _ => 0,
         }
     }
 
-    /// Cash plus properties and houses at full price.
-    pub fn net_worth(&self, r: &Rules, p: usize) -> i32 {
-        self.cash[p] + self.owned(p).map(|i| r.board[i].price + self.level[i] as i32 * r.board[i].house).sum::<i32>()
+    pub fn owed_by(&self, p: usize) -> i32 {
+        self.owes[p].iter().map(|&x| x as i32).sum()
     }
 
     /// Cash plus everything the bank would hand over right now.
@@ -137,15 +134,10 @@ impl State {
                 .sum::<i32>()
     }
 
-    /// Settles an instant win or a last player standing.
-    pub fn check_win(&mut self, r: &Rules) {
+    /// Ends the game when one player is left.
+    pub fn check_win(&mut self) {
         if self.over() || self.debt.amount > 0 {
             return;
-        }
-        if r.money_victory > 0
-            && let Some(p) = self.players().find(|&p| self.cash[p] >= r.money_victory)
-        {
-            self.winner = p as u8;
         }
         let mut left = self.players();
         if let (Some(p), None) = (left.next(), left.next()) {
@@ -263,21 +255,16 @@ impl State {
         }
         self.debt = Debt::default();
         if !ok {
-            self.bankrupt(r, p, d.to);
+            self.bankrupt(p, d.to);
         }
-        self.check_win(r);
+        self.check_win();
     }
 
-    fn bankrupt(&mut self, r: &Rules, p: usize, to: u8) {
+    fn bankrupt(&mut self, p: usize, to: u8) {
         self.alive[p] = false;
         self.jail[p] = 0;
         if self.next == p as u8 {
             self.next = self.after(p) as u8;
-        }
-        if r.end_on_first_bankruptcy {
-            let best = self.players().max_by_key(|&i| self.net_worth(r, i)).unwrap();
-            self.winner = best as u8;
-            return;
         }
         let heir = if (to as usize) < MAXP { to } else { NONE };
         for sp in 0..SPACES {
@@ -291,6 +278,13 @@ impl State {
         for c in &mut self.jail_cards {
             if *c == p as u8 {
                 *c = heir;
+            }
+        }
+        self.owes[p] = [0; MAXP];
+        for q in 0..MAXP {
+            let due = std::mem::take(&mut self.owes[q][p]);
+            if heir != NONE && heir as usize != q {
+                self.owes[q][heir as usize] += due;
             }
         }
     }

@@ -1,3 +1,13 @@
+//! The neural net. Input is a position, output is every player's odds of
+//! winning. It never sees a move, only the position a move leads to.
+//!
+//! Each player's facts (`features.rs`) go through the same weights:
+//! INPUTS to H1, then H1 plus the sum of everyone else's H1 to H2, then one
+//! score. A softmax over the table turns scores into odds.
+//!
+//! A model file is three u64s (weight count, games trained, rules id), the
+//! haggling styles, then the weights, all little endian f32.
+
 use crate::features::{Active, Features, INPUTS};
 use crate::rng::Rng;
 use crate::state::MAXP;
@@ -25,6 +35,8 @@ pub struct Net {
     /// How often each haggling style is played, shaped by who wins with it.
     pub styles: [f32; STYLES * STYLES],
     pub games: u64,
+    /// `Rules::id` it was last trained on.
+    pub rules: u64,
 }
 
 pub struct Cache {
@@ -86,7 +98,7 @@ impl Net {
         for x in &mut w[W3..] {
             *x = rng.normal() * 0.05;
         }
-        let mut net = Net { w, gap: vec![], styles: [1.0 / (STYLES * STYLES) as f32; STYLES * STYLES], games: 0 };
+        let mut net = Net { w, gap: vec![], styles: [1.0 / (STYLES * STYLES) as f32; STYLES * STYLES], games: 0, rules: 0 };
         net.refresh();
         net
     }
@@ -254,7 +266,7 @@ impl Net {
             std::fs::create_dir_all(d)?;
         }
         let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
-        for n in [PARAMS as u64, self.games] {
+        for n in [PARAMS as u64, self.games, self.rules] {
             f.write_all(&n.to_le_bytes())?;
         }
         for x in self.styles.iter().chain(&self.w) {
@@ -267,12 +279,13 @@ impl Net {
         let mut b = vec![];
         std::fs::File::open(path).and_then(|mut f| f.read_to_end(&mut b)).map_err(|e| format!("{path}: {e}"))?;
         let mut net = Net::new(0);
-        let want = 16 + 4 * (net.styles.len() + PARAMS);
+        let want = 24 + 4 * (net.styles.len() + PARAMS);
         if b.len() != want || b[..8] != (PARAMS as u64).to_le_bytes() {
             return Err(format!("{path}: made for a different net shape, retrain it"));
         }
         net.games = u64::from_le_bytes(b[8..16].try_into().unwrap());
-        for (x, c) in net.styles.iter_mut().chain(net.w.iter_mut()).zip(b[16..].chunks_exact(4)) {
+        net.rules = u64::from_le_bytes(b[16..24].try_into().unwrap());
+        for (x, c) in net.styles.iter_mut().chain(net.w.iter_mut()).zip(b[24..].chunks_exact(4)) {
             *x = f32::from_le_bytes(c.try_into().unwrap());
         }
         net.refresh();

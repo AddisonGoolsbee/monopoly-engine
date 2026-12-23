@@ -13,7 +13,6 @@ use std::sync::Arc;
 struct Seen {
     rolls: f64,
     draws: f64,
-    cash_wins: f64,
     seat_wins: [f64; MAXP],
     offered: Vec<[f64; 2]>,
     set_owned: [f64; 10],
@@ -26,8 +25,9 @@ struct Seen {
     counters: f64,
     deals: f64,
     set_deals: f64,
-    swaps: f64,
-    sales: f64,
+    big_deals: f64,
+    loans: f64,
+    assets: f64,
     first_set: Vec<u32>,
     prices: Vec<(usize, f64)>,
     busts: f64,
@@ -96,11 +96,13 @@ fn one(r: &Rules, net: &Arc<Net>, seed: u64) -> Seen {
             }
         }
         Event::Deal(d) => {
-            let made = |p: usize, m: u64| {
-                bits(m).any(|sp| sp < CARD0 && r.board[sp].kind == Kind::Street && s.has_set(r, p, r.board[sp].group))
-            };
-            x.set_deals += (made(d.b, d.give) || made(d.a, d.take)) as u8 as f64;
-            if d.give != 0 && d.take != 0 { x.swaps += 1.0 } else { x.sales += 1.0 }
+            let made = bits(d.moves).any(|sp| {
+                sp < CARD0 && r.board[sp].kind == Kind::Street && s.has_set(r, d.to[sp] as usize, r.board[sp].group)
+            });
+            x.set_deals += made as u8 as f64;
+            x.big_deals += (d.members().count_ones() > 2) as u8 as f64;
+            x.loans += d.loan.is_some() as u8 as f64;
+            x.assets += d.moves.count_ones() as f64;
         }
         Event::Broke => x.busts += 1.0,
         _ => {}
@@ -121,7 +123,6 @@ fn one(r: &Rules, net: &Arc<Net>, seed: u64) -> Seen {
     }
     let w = s.winner as usize;
     x.seat_wins[w] = 1.0;
-    x.cash_wins = (r.money_victory > 0 && s.cash[w] >= r.money_victory) as u8 as f64;
     for p in 0..r.players {
         for g in 0..r.groups.len() {
             if had[p][g] {
@@ -137,13 +138,13 @@ fn add(a: &mut Seen, b: Seen) {
     let f = |a: &mut f64, b: f64| *a += b;
     f(&mut a.rolls, b.rolls);
     f(&mut a.draws, b.draws);
-    f(&mut a.cash_wins, b.cash_wins);
     f(&mut a.offers, b.offers);
     f(&mut a.counters, b.counters);
     f(&mut a.deals, b.deals);
     f(&mut a.set_deals, b.set_deals);
-    f(&mut a.swaps, b.swaps);
-    f(&mut a.sales, b.sales);
+    f(&mut a.big_deals, b.big_deals);
+    f(&mut a.loans, b.loans);
+    f(&mut a.assets, b.assets);
     f(&mut a.busts, b.busts);
     for i in 0..MAXP {
         a.seat_wins[i] += b.seat_wins[i];
@@ -185,7 +186,7 @@ pub fn report(r: &Rules, net: &Arc<Net>, games: usize, threads: usize, seed: u64
     let pct = |a: f64, b: f64| if b > 0.0 { 100.0 * a / b } else { 0.0 };
     println!("## Game");
     println!("rolls per game: median {}, middle 80% {} to {}", median(&mut rolls), rolls[games / 10], rolls[games * 9 / 10]);
-    println!("ends: draw {:.1}%, cash win {:.1}%, first full set at roll {}", pct(x.draws, n), pct(x.cash_wins, n), median(&mut x.first_set));
+    println!("ends: draw {:.1}%, first full set at roll {}", pct(x.draws, n), median(&mut x.first_set));
     println!("\n## Buying (when affordable on landing)\n{:<16} {:>6} {:>6} {:>12}", "deed", "price", "buys", "net's price");
     for sp in 0..SPACES {
         if r.board[sp].ownable() {
@@ -205,10 +206,11 @@ pub fn report(r: &Rules, net: &Arc<Net>, games: usize, threads: usize, seed: u64
     println!("cash kept after building: median ${}", median(&mut x.after_build));
     println!("\n## Jail\npays to leave: {:.0}% when the board is safe, {:.0}% when opponents have 3+ streets at 3 houses", pct(x.jail[0][0], x.jail[0][1]), pct(x.jail[1][0], x.jail[1][1]));
     println!("\n## Trading, per game");
-    println!("{:.1} offers, {:.1} counters, {:.1} deals: {:.1} swaps, {:.1} cash sales, {:.1} completed a set", x.offers / n, x.counters / n, x.deals / n, x.swaps / n, x.sales / n, x.set_deals / n);
+    println!("{:.1} offers, {:.1} counters, {:.1} deals", x.offers / n, x.counters / n, x.deals / n);
+    println!("{:.1} completed a set, {:.1} had 3+ players, {:.1} had a loan, {:.1} deeds and cards per deal", x.set_deals / n, x.big_deals / n, x.loans / n, x.assets / x.deals.max(1.0));
     let mut st: Vec<(f32, usize)> = net.styles.iter().copied().zip(0..).collect();
     st.sort_by(|a, b| b.0.total_cmp(&a.0));
-    println!("haggling styles that won out:");
+    println!("haggling styles that won out, for 2 player deals:");
     for (w, i) in st.iter().take(4) {
         println!("  {:>3.0}%  asks for {:.0}% of the gain, settles for {:.0}%", w * 100.0, OPEN[i / STYLES] * 100.0, HOLD[i % STYLES] * 100.0);
     }

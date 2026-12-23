@@ -1,3 +1,5 @@
 /target
 /runs
+/config.toml
+/models/config.bin
 .DS_Store

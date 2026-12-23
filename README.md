@@ -1,57 +1,105 @@
 # monopoly-engine
 
-A lab for testing Monopoly house rules. Edit a rules file, retrain the players, see how the game changes.
+A Monopoly lab. The players are a small neural net that taught itself the game by playing against itself. Change the rules, retrain for a few minutes, and see what good play looks like under your rules.
 
-The players are a small neural net that learns only from self-play. There's no scripted strategy in it, so when the rules change the strategy changes with them.
+Rust, no GPU, no Python. Games run on every core.
 
-### Use it
+### Quick start
 
 ```
 cargo build --release
 alias mono=target/release/monopoly-engine
 
-mono report models/core.bin                  # what players do under rules/core.toml
-mono --seed 7 watch models/core.bin          # read one game, trades and all
+cp config.example.toml config.toml            # house rules, edit as you like
+mono watch models/example.bin                 # one game, trades and all
+mono report models/example.bin                # what players do, over 2,000 games
 ```
 
-After a rule change, start from the old model instead of from zero:
+`mono --seed 7 watch` plays a different game. The numbers in brackets are each player's odds of winning.
+
+### Your own rules
+
+Edit `config.toml` (it's gitignored), then retrain. A net only knows the rules it was trained on, so **every rule change needs a retrain**. If you forget, it prints a note.
 
 ```
-cp rules/core.toml rules/test.toml           # edit it
-mono --rules rules/test.toml train --from models/core.bin --out runs/test.bin --minutes 1 --explore 0.005
-mono --rules rules/test.toml report runs/test.bin
-mono --rules rules/test.toml duel runs/test.bin models/core.bin    # did retraining matter?
+mono train --from models/example.bin --minutes 3 --explore 0.005    # small change
+mono train --minutes 9                                              # from zero, for big ones
+mono watch
+mono report
 ```
 
-One minute from the old model beats one minute from zero easily. From zero it levels off after about 4 minutes on an M1 Pro (700 games/s on all 8 cores).
+That writes `models/config.bin`, which `watch` and `report` use by default. Changing only `players` doesn't need a retrain, since training mixes 2, 3, 4 and 5 player tables.
 
-Training mixes 2, 3, 4 and 5 player tables, all self-play. `--tables 4` sticks to one size. Everything else takes `--players N`.
+To see if a retrain mattered, `mono duel models/config.bin models/example.bin` puts one new player at a table of old ones.
 
-`duel A B` puts one A at a table of B. `bot` and `random` work as names too.
+The example config is my table's house rules: $400 for landing on GO, a Free Parking pot, no auctions, actions only before you roll, no free passes in trades, and loans. Each one is a switch, with the official value noted next to it. Prices, rents and cards are in `rules/`. Point `board` and `cards` at your own files to change them.
 
-### Rules
+### The neural net
 
-`rules/core.toml` is normal Monopoly plus:
+One net plays every seat. Its weights are in `models/example.bin`, trained on `config.example.toml`: 31,168 numbers, 122 KB.
 
-- house rules: 400 for landing on GO, free parking pot (taxes, card fines and jail fines go in), no auction
-- build, sell, mortgage and unmortgage only before you roll (doubles give you another go at it)
-- no free passes in trades. Only deeds, cash and jail cards change hands, and accepted offers are binding
+It answers one question: **given this position, what are each player's odds of winning?**
 
-It also has switches that are off for now: auctions, double utilities, cash win, first bankruptcy ends it, taking mortgaged deeds you land on.
+It has no list of moves and nobody told it any strategy. When a player has a choice, the engine lists the legal options, works out the position each one leads to, and asks the net about all of them. The player takes the one with the best odds. That goes for buying, building, mortgaging, jail and trades. A new rule only has to add options, and the net can judge them right away.
 
-`rules/board.toml` and `rules/cards.toml` have prices, rents and cards.
+What it looks like (`src/net.rs`):
 
-### How it works
+```
+422 facts about a player  ->  64  ->  32  ->  score
+                               ^
+          the other players' 64s, added up
+```
 
-- `game.rs` plays a game top to bottom. When someone has a choice it lists the options and the state each one leads to.
-- The net (`net.rs`) looks at a state and gives everyone's odds of winning. Players pick the option with the best odds for them. It never sees what kind of action it was, so a new rule only has to add options.
-- Trades: a player searches for swaps that raise the odds of both sides, then prices them in cash. The other side can take it, walk, or counter. How greedy to be is learned from who wins.
-- `features.rs` turns a state into inputs. Rents and landing odds are computed from the rules file.
+Every player goes through the same weights, and the scores turn into odds that add up to 100%. That's why the same net works at any table size.
 
-To add a rule, put a field in `rules.rs`, then use it in `game.rs` or `options.rs`. If it adds something new to track, add it to `State` and `features.rs`.
+What it sees (`src/features.rs`):
 
-### Shortcuts taken
+- cash, net worth, what could be raised by mortgaging and selling
+- which deeds, houses and mortgages they have, and how close each color group is
+- where they are, whose turn it is, jail
+- rent they could owe on the next roll, the odds of not being able to pay, and what others could owe them
+- the Free Parking pot and loans
 
-- Trades happen at the start of any player's turn or when someone owes money, not at any instant.
-- No promises or future deals, only things that change hands now.
-- When the bank wins from a bankruptcy its deeds go back up for sale, not to auction.
+Rents and landing odds are worked out from your rules files, so those change when your rules do.
+
+How it learns (`src/train.rs`):
+
+1. Play 512 games against itself, with some random moves so it sees new things. Sometimes one seat is an older version.
+2. Go back through each game. Every position gets a target: partly who won, partly what the net thought a bit later in that game.
+3. Nudge the weights toward those targets, then repeat.
+
+It starts out random and loses to a simple hand-written bot nearly every time. The first games are long and aimless, and it gets good in a few minutes.
+
+### Trades
+
+Nobody scripted what a good trade is. A trade is worth making if everyone in it ends up with better odds of winning.
+
+Finding one is the hard part (`src/search.rs`). There are far too many possible deals to try, so the search:
+
+1. asks the net about every small piece: one deed to one player, or a whole color group to one player
+2. stacks the promising pieces into bigger deals, and only checks the best guesses with the net
+3. finds the cash that splits the gain, and drops any deal the players can't pay for
+4. remembers the good ones until a deed changes hands or someone's cash moves a lot
+
+Deals can have any number of players, deeds, jail cards and cash. Then they haggle: anyone in the deal can accept, walk away or counter, and everyone has to agree to the same terms. How greedy to be is learned too, from who wins.
+
+Odds always add up to 100%, so players in a deal can only gain from the ones left out. Nets never trade in a 2 player game, and a deal never includes the whole table.
+
+Loans are IOUs. The borrower pays some back each time they pass GO. If they go broke, it's gone. Take `"loan"` out of `allow` to turn them off.
+
+### Use it from another project
+
+It's a library too, so a bigger ruleset can live in its own repo:
+
+```toml
+[dependencies]
+monopoly-engine = { git = "https://github.com/AddisonGoolsbee/monopoly-engine" }
+```
+
+To add a rule here: put a field in `rules.rs`, use it in `game.rs` or `options.rs`, and if there's something new to keep track of, add it to `State` and `features.rs`. New inputs change the net's shape, so old models stop loading.
+
+### Shortcuts
+
+- Trades happen at the start of a turn or when someone can't pay, not at any moment.
+- No promises ("I won't build there"). Only things that change hands now, and loans.
+- When someone goes broke to the bank, their deeds go back up for sale instead of to auction.

@@ -1,35 +1,24 @@
-mod agent;
-mod features;
-mod game;
-mod net;
-mod options;
-mod report;
-mod rng;
-mod rules;
-mod state;
-#[cfg(test)]
-mod tests;
-mod trade;
-mod train;
-
-use agent::{Agent, Brain};
 use clap::{Parser, Subcommand};
-use game::Game;
-use net::Net;
-use rng::Rng;
-use rules::Rules;
+use monopoly_engine::agent::{Agent, Brain};
+use monopoly_engine::game::Game;
+use monopoly_engine::net::Net;
+use monopoly_engine::rng::Rng;
+use monopoly_engine::rules::Rules;
+use monopoly_engine::{report, train};
 use std::sync::Arc;
 
+const MODEL: &str = "models/config.bin";
+
 #[derive(Parser)]
-#[command(about = "Monopoly rules lab: change a rules file, retrain, see how the game plays")]
+#[command(about = "Monopoly rules lab: change config.toml, retrain, see how the game plays")]
 struct Cli {
-    #[arg(long, global = true, default_value = "rules/core.toml")]
-    rules: String,
+    #[arg(long, global = true, default_value = "config.toml")]
+    config: String,
     #[arg(long, global = true, default_value_t = std::thread::available_parallelism().map_or(4, |n| n.get()))]
     threads: usize,
     #[arg(long, global = true, default_value_t = 1)]
     seed: u64,
-    /// Table size, overriding the rules file. For training see --tables
+    /// Table size, overriding the config. For training see --tables
     #[arg(long, global = true, value_parser = clap::value_parser!(u8).range(2..=6))]
     players: Option<u8>,
     #[command(subcommand)]
@@ -40,7 +29,7 @@ struct Cli {
 enum Cmd {
     /// Learn by self-play
     Train {
-        #[arg(long)]
+        #[arg(long, default_value = MODEL)]
         out: String,
         /// Start from another model, the fast way after a rule change
         #[arg(long)]
@@ -72,12 +61,16 @@ enum Cmd {
     },
     /// How the players behave under these rules
     Report {
+        #[arg(default_value = MODEL)]
         model: String,
         #[arg(long, default_value_t = 2000)]
         games: usize,
     },
     /// Print one game move by move
-    Watch { model: String },
+    Watch {
+        #[arg(default_value = MODEL)]
+        model: String,
+    },
     /// Games per second
     Bench {
         who: String,
@@ -86,11 +79,20 @@ enum Cmd {
     },
 }
 
-fn brain(s: &str) -> Result<Brain, String> {
+/// Any net can play any rules, just not well, so this only warns.
+fn load(r: &Rules, path: &str) -> Result<Net, String> {
+    let net = Net::load(path)?;
+    if net.rules != r.id {
+        eprintln!("note: {path} was trained on different rules. To retrain: train --from {path}");
+    }
+    Ok(net)
+}
+
+fn brain(r: &Rules, s: &str) -> Result<Brain, String> {
     Ok(match s {
         "bot" => Brain::Bot,
         "random" => Brain::Random,
-        path => Brain::Net(Arc::new(Net::load(path)?)),
+        path => Brain::Net(Arc::new(load(r, path)?)),
     })
 }
 
@@ -102,7 +104,10 @@ fn main() {
 }
 
 fn run(c: Cli) -> Result<(), String> {
-    let mut r = Rules::load(&c.rules)?;
+    if !std::path::Path::new(&c.config).exists() {
+        return Err(format!("no {}. Start with: cp config.example.toml config.toml", c.config));
+    }
+    let mut r = Rules::load(&c.config)?;
     if let Some(n) = c.players {
         r = r.seat(n as usize);
     }
@@ -113,13 +118,13 @@ fn run(c: Cli) -> Result<(), String> {
             train::train(&r, start, &o);
         }
         Cmd::Duel { a, b, games } => {
-            let (p, e) = train::duel(&r, &brain(&a)?, &brain(&b)?, games, c.threads, c.seed);
+            let (p, e) = train::duel(&r, &brain(&r, &a)?, &brain(&r, &b)?, games, c.threads, c.seed);
             println!("{a} wins {:.1}% +-{:.1} (fair {:.1}%)", p * 100.0, e * 100.0, 100.0 / r.players as f32);
         }
-        Cmd::Report { model, games } => report::report(&r, &Arc::new(Net::load(&model)?), games, c.threads, c.seed),
-        Cmd::Watch { model } => report::watch(&r, &Arc::new(Net::load(&model)?), c.seed),
+        Cmd::Report { model, games } => report::report(&r, &Arc::new(load(&r, &model)?), games, c.threads, c.seed),
+        Cmd::Watch { model } => report::watch(&r, &Arc::new(load(&r, &model)?), c.seed),
         Cmd::Bench { who, games } => {
-            let b = brain(&who)?;
+            let b = brain(&r, &who)?;
             let t = std::time::Instant::now();
             let rolls: u32 = train::spread(c.threads, games, |i| {
                 let mut rng = Rng::new(c.seed + i as u64);
