@@ -35,11 +35,11 @@ const REUSE: u32 = 5;
 type Odds = [f32; MAXP];
 
 #[derive(Clone)]
-struct Plan {
-    deal: Deal,
+pub struct Plan {
+    pub deal: Deal,
     who: u8,
     /// Change in everyone's odds, before any cash.
-    odds: Odds,
+    pub odds: Odds,
     /// What the players in it gain between them, less what they can't afford.
     score: f32,
     /// A payment everyone was happy with, and what a dollar was worth to each.
@@ -125,6 +125,35 @@ impl Book {
         self.refused.push((s.rolls, d.assets()));
     }
 
+    fn refused(&mut self, s: &State) -> Vec<Deal> {
+        let fresh = s.rolls.saturating_sub(2 * s.np as u32);
+        self.refused.retain(|x| x.0 > fresh);
+        self.refused.iter().map(|x| x.1).collect()
+    }
+
+    /// The best couple of deals for `me` with only players in `with`.
+    pub fn leads(&mut self, net: &Net, r: &Rules, s: &State, me: usize, with: u8) -> Vec<Plan> {
+        let refused = self.refused(s);
+        self.deals(net, r, s)
+            .iter()
+            .filter(|p| p.who >> me & 1 == 1 && p.who & !with == 0 && !refused.iter().any(|d| d.same_assets(&p.deal)))
+            .take(2)
+            .cloned()
+            .collect()
+    }
+
+    /// What each side could gain elsewhere: the best gain per player in a deal
+    /// for `me` without the others in `who`, and in one for them without `me`.
+    pub fn elsewhere(&mut self, net: &Net, r: &Rules, s: &State, me: usize, who: u8) -> [f32; 2] {
+        let refused = self.refused(s);
+        let (mine, them) = (1u8 << me, who & !(1 << me));
+        let good = self.deals(net, r, s);
+        [(mine, them), (them, mine)].map(|(has, not)| {
+            let p = good.iter().find(|p| p.who & has != 0 && p.who & not == 0 && !refused.iter().any(|d| d.same_assets(&p.deal)));
+            p.map_or(0.0, Plan::each)
+        })
+    }
+
     fn deals(&mut self, net: &Net, r: &Rules, s: &State) -> &[Plan] {
         let built = (0..r.groups.len()).fold(0, |m, g| m | (s.built(r, g) as u16) << g);
         let board = Board { owner: s.owner, built, cards: s.jail_cards, alive: s.alive, debt: s.debt };
@@ -146,7 +175,7 @@ fn joint(who: u8, odds: &Odds) -> f32 {
     seats(who).map(|p| odds[p]).sum()
 }
 
-fn odds_change(net: &Net, r: &Rules, s: &State, before: &Odds, d: &Deal) -> Option<Odds> {
+pub fn odds_change(net: &Net, r: &Rules, s: &State, before: &Odds, d: &Deal) -> Option<Odds> {
     d.apply(r, s).map(|t| {
         let v = value(net, r, &t);
         std::array::from_fn(|i| v[i] - before[i])
@@ -279,7 +308,7 @@ fn find(net: &Net, r: &Rules, s: &State, of: Owner, board: Board, last: Option<P
             continue;
         }
         let me = seats(p.who).next().unwrap();
-        let ask = Ask { net, r, s, me, share: 0.5, with: p.who };
+        let ask = Ask { net, r, s, me, share: 0.5 };
         let mut paid = p.paid;
         step(&mut paid, &off(&ask, p.who, &p.odds), &p.slope, p.who);
         if let Some(x) = price(&ask, &before, &p.deal, p.who, paid, p.slope) {
@@ -301,28 +330,13 @@ pub struct Ask<'a> {
     pub me: usize,
     /// How much of a two player deal's gain `me` wants. Scaled down for bigger deals.
     pub share: f32,
-    /// Players the deal may include.
-    pub with: u8,
 }
 
-/// The best offer `me` can make, priced.
-pub fn best_offer(a: &Ask, book: &mut Book) -> Option<Deal> {
-    let Ask { net, r, s, me, with, .. } = *a;
-    let fresh = s.rolls.saturating_sub(2 * s.np as u32);
-    book.refused.retain(|x| x.0 > fresh);
-    let refused: Vec<Deal> = book.refused.iter().map(|x| x.1).collect();
-    let top: Vec<Plan> = book
-        .deals(net, r, s)
+/// The best offer `me` can make out of `leads`, priced.
+pub fn best_offer(a: &Ask, leads: &[Plan]) -> Option<Deal> {
+    let before = value(a.net, a.r, a.s);
+    leads
         .iter()
-        .filter(|p| p.who >> me & 1 == 1 && p.who & !with == 0 && !refused.iter().any(|d| d.same_assets(&p.deal)))
-        .take(2)
-        .cloned()
-        .collect();
-    if top.is_empty() {
-        return None;
-    }
-    let before = value(net, r, s);
-    top.iter()
         .filter_map(|p| price(a, &before, &p.deal, p.who, p.paid, p.slope))
         .max_by(|a, b| a.gain.total_cmp(&b.gain))
         .map(|p| p.deal)
@@ -338,14 +352,15 @@ pub struct Priced {
 }
 
 /// How far each player's gain is from the split `me` asks for, with the others
-/// sharing the rest.
+/// sharing the rest. Nobody is asked to go below the least worth agreeing to.
 fn off(a: &Ask, who: u8, odds: &Odds) -> Odds {
     let n = who.count_ones() as f32;
-    let mine = a.share * 2.0 / n;
     let total = joint(who, odds);
+    let least = (1.2 * EDGE).min(total / n);
+    let mine = (a.share * 2.0 / n * total).max(least).min(total - (n - 1.0) * least);
     std::array::from_fn(|i| match who >> i & 1 {
-        1 if i == a.me => odds[i] - mine * total,
-        1 => odds[i] - (1.0 - mine) / (n - 1.0) * total,
+        1 if i == a.me => odds[i] - mine,
+        1 => odds[i] - (total - mine) / (n - 1.0),
         _ => 0.0,
     })
 }

@@ -14,6 +14,10 @@ pub struct Tally {
     pub first_set: Option<u32>,
 }
 
+/// Odds that one more counteroffer ends the talks. Without it, holding out for
+/// more is free and nobody ever says yes.
+pub const SOUR: f32 = 0.15;
+
 /// Plays one game start to finish. Written as straight-line code: a rule is
 /// a few lines where it happens, and choices go through `ask`.
 pub struct Game<'a> {
@@ -225,11 +229,18 @@ impl<'a> Game<'a> {
         }
     }
 
+    fn clock(&mut self, p: usize) {
+        if let Some(t) = &self.trail {
+            self.agents[p].clock = Some(t.len());
+        }
+    }
+
     /// Makes the best offer, then the next best without whoever refused.
     /// True if a deal was struck.
     fn offer(&mut self, p: usize) -> bool {
         let mut no = 0u8;
         while (no.count_ones() as usize) + 1 < self.s.players().count() {
+            self.clock(p);
             let Some(deal) = self.agents[p].propose(self.r, &self.s, &mut self.book, no) else { return false };
             match self.haggle(p, deal) {
                 None => return true,
@@ -255,6 +266,7 @@ impl<'a> Game<'a> {
             }
             let who = deal.members();
             let Some(q) = (1..=MAXP).map(|d| (last + d) % MAXP).find(|&q| who & !yes & 1 << q != 0) else { break };
+            self.clock(q);
             match self.agents[q].respond(self.r, &self.s, &mut self.book, &deal, round) {
                 Reply::Accept => yes |= 1 << q,
                 Reply::Reject => {
@@ -268,6 +280,12 @@ impl<'a> Game<'a> {
                     deal = d;
                     yes = 1 << q;
                     round += 1;
+                    if self.rng.unit() < SOUR {
+                        let fed_up = (1..MAXP).map(|d| (q + d) % MAXP).find(|&x| deal.members() >> x & 1 == 1).unwrap();
+                        self.event(fed_up, Event::Refused);
+                        self.book.refuse(&self.s, &first);
+                        return Some(other(&first));
+                    }
                 }
             }
             last = q;

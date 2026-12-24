@@ -6,9 +6,11 @@
 //! score. A softmax over the table turns scores into odds.
 //!
 //! A model file is three u64s (weight count, games trained, rules id), the
-//! haggling styles, then the weights, all little endian f32.
+//! weights of the haggling net (`haggle.rs`), then the main ones, all little
+//! endian f32.
 
 use crate::features::{Active, Board, EXTRA, Features, INPUTS, OTHER, SCALARS, extras, group_facts, numbers, place};
+use crate::haggle::Haggler;
 use crate::rules::{GROUPS, Rules};
 use crate::rng::Rng;
 use crate::state::{MAXP, State};
@@ -23,11 +25,6 @@ const B2: usize = W2 + 2 * H1 * H2;
 const W3: usize = B2 + H2;
 pub const PARAMS: usize = W3 + H2;
 
-pub const STYLES: usize = 5;
-/// Share of a deal's joint gain a player opens with, and the least it settles for.
-pub const OPEN: [f32; STYLES] = [0.5, 0.6, 0.7, 0.8, 0.9];
-pub const HOLD: [f32; STYLES] = [0.05, 0.2, 0.35, 0.5, 0.65];
-
 /// Win odds for every player. One shared tower per player, which also sees the
 /// sum of the other players, then a softmax across the table.
 #[derive(Clone)]
@@ -38,8 +35,7 @@ pub struct Net {
     back: Vec<f32>,
     /// Different after every change to the weights.
     stamp: u64,
-    /// How often each haggling style is played, shaped by who wins with it.
-    pub styles: [f32; STYLES * STYLES],
+    pub haggler: Haggler,
     pub games: u64,
     /// `Rules::id` it was last trained on.
     pub rules: u64,
@@ -199,7 +195,7 @@ impl Net {
         for x in &mut w[W3..] {
             *x = rng.normal() * 0.05;
         }
-        let mut net = Net { w, gap: vec![], back: vec![0.0; 2 * H1 * H2], stamp: 0, styles: [1.0 / (STYLES * STYLES) as f32; STYLES * STYLES], games: 0, rules: 0 };
+        let mut net = Net { w, gap: vec![], back: vec![0.0; 2 * H1 * H2], stamp: 0, haggler: Haggler::new(&mut rng), games: 0, rules: 0 };
         net.refresh();
         net
     }
@@ -416,7 +412,7 @@ impl Net {
         for n in [PARAMS as u64, self.games, self.rules] {
             f.write_all(&n.to_le_bytes())?;
         }
-        for x in self.styles.iter().chain(&self.w) {
+        for x in self.haggler.w.iter().chain(&self.w) {
             f.write_all(&x.to_le_bytes())?;
         }
         f.flush()
@@ -426,13 +422,13 @@ impl Net {
         let mut b = vec![];
         std::fs::File::open(path).and_then(|mut f| f.read_to_end(&mut b)).map_err(|e| format!("{path}: {e}"))?;
         let mut net = Net::new(0);
-        let want = 24 + 4 * (net.styles.len() + PARAMS);
+        let want = 24 + 4 * (net.haggler.w.len() + PARAMS);
         if b.len() != want || b[..8] != (PARAMS as u64).to_le_bytes() {
             return Err(format!("{path}: made for a different net shape, retrain it"));
         }
         net.games = u64::from_le_bytes(b[8..16].try_into().unwrap());
         net.rules = u64::from_le_bytes(b[16..24].try_into().unwrap());
-        for (x, c) in net.styles.iter_mut().chain(net.w.iter_mut()).zip(b[24..].chunks_exact(4)) {
+        for (x, c) in net.haggler.w.iter_mut().chain(net.w.iter_mut()).zip(b[24..].chunks_exact(4)) {
             *x = f32::from_le_bytes(c.try_into().unwrap());
         }
         net.refresh();

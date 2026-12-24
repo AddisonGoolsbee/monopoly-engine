@@ -69,7 +69,7 @@ How it learns (`src/train.rs`):
 
 1. Play 512 games against itself, with some random moves so it sees new things. Sometimes one seat is an older version.
 2. Go back through each game. Every position gets a target: partly who won, partly what the net thought a bit later in that game. A brand new net only uses who won, since its own guesses are worthless.
-3. Nudge the weights toward those targets, then repeat. The average of recent weights is what plays and gets saved, since it's steadier.
+3. Nudge the weights toward those targets, then repeat. The haggling net learns from the same games. The average of recent weights is what plays and gets saved, since it's steadier.
 
 It starts out random and loses to a simple hand-written bot nearly every time. The first games are long and aimless, and it gets good in a few minutes.
 
@@ -84,7 +84,11 @@ Finding one is the hard part (`src/search.rs`). There are far too many possible 
 3. finds the cash that splits the gain, and drops any deal the players can't pay for
 4. remembers the good ones until a deed changes hands or someone's cash moves a lot
 
-Deals can have any number of players, deeds, jail cards and cash. Then they haggle: anyone in the deal can accept, walk away or counter, and everyone has to agree to the same terms. How greedy to be is learned too, from who wins.
+Deals can have any number of players, deeds, jail cards and cash. Then they haggle: anyone in the deal can accept, walk away or counter, and everyone has to agree to the same terms. Each counteroffer has a 15% chance of souring the deal, so holding out for more has a price.
+
+How to haggle is learned too, by a second, tiny net (`src/haggle.rs`, about 1,500 weights). Each time a player opens or answers, it sees 34 facts: both sides' odds and cash, what the deal does for each of them, who finishes a set and how much of it they already had, what each could get elsewhere, who's in debt, and what's on the table. It picks one move: take it, walk away, or ask for 10% to 90% of the gain.
+
+It's graded on how the game goes afterwards, compared to the player's odds before they spoke. The odds right after a deal are never the grade on their own, since then players would only learn to agree with what the main net already thinks. In training, some players spend a whole game more stubborn or softer than usual, so it finds out whether that pays.
 
 Odds always add up to 100%, so players in a deal can only gain from the ones left out. Nets never trade in a 2 player game, and a deal never includes the whole table.
 

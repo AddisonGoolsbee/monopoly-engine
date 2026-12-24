@@ -1,6 +1,7 @@
 use crate::agent::{Agent, Brain, outcome, value};
 use crate::features::{Features, extract};
 use crate::game::Game;
+use crate::haggle::{ASKS, Haggler, Said, TAKE, WEIGHTS};
 use crate::net::{Adam, Net, PARAMS};
 use crate::rng::Rng;
 use crate::rules::Rules;
@@ -36,6 +37,9 @@ pub fn spread<T: Send>(threads: usize, n: usize, f: impl Fn(usize) -> T + Sync) 
 /// Training stops a game here, since very long ones teach little.
 pub(crate) const CUT: u32 = 600;
 
+/// How much haggling is graded on who won, against the odds along the way.
+pub const PATIENCE: f32 = 0.98;
+
 pub struct Opts {
     pub minutes: f32,
     pub threads: usize,
@@ -43,6 +47,8 @@ pub struct Opts {
     pub lr: f32,
     pub lambda: f32,
     pub explore: f32,
+    /// `PATIENCE`, unless testing another.
+    pub patience: f32,
     pub seed: u64,
     pub out: String,
     /// Table sizes to mix, one game each in turn.
@@ -59,9 +65,10 @@ pub(crate) struct Sample {
 
 pub(crate) struct Played {
     pub samples: Vec<Sample>,
-    /// (style, wins above a fair share) per seat that used the current net.
-    pub seats: Vec<(usize, f32)>,
+    /// Everything said by players using the current net, graded.
+    pub said: Vec<Said>,
     pub rolls: u32,
+    offers: u32,
     deals: u32,
     draw: bool,
 }
@@ -87,7 +94,12 @@ pub(crate) fn self_play(r: &Rules, net: &Arc<Net>, old: &[Arc<Net>], o: &Opts, l
     let mut y = last;
     let mut samples: Vec<Sample> = Vec::with_capacity(trail.len());
     let mut ahead = last;
-    for s in trail.into_iter().rev() {
+    // Haggling is graded on how the game went from there. Leaning a little on
+    // later odds takes out some of the luck.
+    let mut then = vec![last; trail.len() + 1];
+    for (at, s) in trail.into_iter().enumerate().rev() {
+        then[at] = std::array::from_fn(|i| ahead[i] + o.patience * (then[at + 1][i] - ahead[i]));
+
         for i in 0..MAXP {
             y[i] = (1.0 - lambda) * ahead[i] + lambda * y[i];
         }
@@ -96,13 +108,12 @@ pub(crate) fn self_play(r: &Rules, net: &Arc<Net>, old: &[Arc<Net>], o: &Opts, l
             samples.push(Sample { s, y });
         }
     }
-    let seats = g
-        .agents
-        .iter()
-        .filter(|a| guest.as_ref().is_none_or(|x| x.0 != a.me))
-        .map(|a| (a.style, last[a.me] - 1.0 / r.players as f32))
-        .collect();
-    Played { samples, seats, rolls: g.s.rolls, deals: g.tally.deals, draw: g.s.winner == DRAW }
+    let mut said = vec![];
+    for a in g.agents.iter_mut().filter(|a| guest.as_ref().is_none_or(|x| x.0 != a.me)) {
+        // The position they spoke in is the one before `at`.
+        said.extend(a.said.drain(..).map(|x| Said { grade: then[x.at - 1][a.me] - x.before, ..x }));
+    }
+    Played { samples, said, rolls: g.s.rolls, offers: g.tally.offers, deals: g.tally.deals, draw: g.s.winner == DRAW }
 }
 
 /// Samples a thread takes at a time. Small, so slow cores don't hold up the rest.
@@ -196,6 +207,10 @@ pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
     let mut net = start.unwrap_or_else(|| Net::new(o.seed));
     net.rules = r.id;
     let mut adam = Adam::new(PARAMS);
+    let mut talk = Adam::new(WEIGHTS);
+    let mut said: Vec<Said> = vec![];
+    let mut look = Look::default();
+    let mut looked = 0.0;
     // The average of recent weights plays. It's steadier than the latest ones.
     let mut avg = net.clone();
     let mut rng = Rng::new(o.seed ^ 0xABCD);
@@ -208,7 +223,7 @@ pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
     let begin = Instant::now();
     let mut report = 0.0;
     let mut iter = 0;
-    println!("{:>6} {:>9} {:>7} {:>6} {:>6} {:>6} {:>6} {:>6}  (fair {:.0}%)", "min", "games", "games/s", "study", "loss", "rolls", "deals", "draw%", 100.0 / r.players as f32);
+    println!("{:>6} {:>9} {:>7} {:>6} {:>6} {:>5} {:>7} {:>6} {:>6} {:>5} {:<5} {:>5} {:>7} {:>5}  (fair {:.0}%)", "min", "games", "games/s", "loss", "rolls", "cut%", "offers", "deals", "opens", "asks", "", "takes", "counters", "walks", 100.0 / r.players as f32);
     loop {
         let t = begin.elapsed().as_secs_f32() / 60.0;
         let done = (t / o.minutes).min(1.0);
@@ -239,14 +254,12 @@ pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
         let lambda = if fresh_start { o.lambda + (1.0 - o.lambda) * (1.0 - done / 0.6).max(0.0) } else { o.lambda };
         let seed = rng.next();
         let clock = Instant::now();
-        let played = spread(o.threads, o.games, |i| self_play(&tables[i % tables.len()], &shared, &old, o, lambda, explore, seed.wrapping_add(i as u64)));
+        let mut played = spread(o.threads, o.games, |i| self_play(&tables[i % tables.len()], &shared, &old, o, lambda, explore, seed.wrapping_add(i as u64)));
         let play = clock.elapsed().as_secs_f32();
         net.games += o.games as u64;
-        let n = o.games as f32;
-        let rolls = played.iter().map(|p| p.rolls as f32).sum::<f32>() / n;
-        let deals = played.iter().map(|p| p.deals as f32).sum::<f32>() / n;
-        let draws = played.iter().filter(|p| p.draw).count() as f32 / n * 100.0;
-        learn_styles(&mut net.styles, played.iter().flat_map(|p| &p.seats));
+        played.iter().for_each(|p| look.add(p));
+        said.extend(played.iter_mut().flat_map(|p| p.said.drain(..)));
+        learn_haggling(&mut net.haggler, &mut talk, &mut said, anneal, &mut rng);
         let mut fresh = 0;
         for x in played.into_iter().flat_map(|p| p.samples) {
             fresh += 1;
@@ -263,30 +276,76 @@ pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
         let study = clock.elapsed().as_secs_f32();
         net.refresh();
         avg.refresh();
-        (avg.games, avg.styles) = (net.games, net.styles);
+        (avg.games, avg.haggler) = (net.games, net.haggler.clone());
+        assert!(loss.is_finite() && net.w.iter().chain(&net.haggler.w).all(|x| x.is_finite()), "training blew up");
+        look.loss += loss;
+        look.rounds += 1.0;
+        look.secs += play + study;
         iter += 1;
-        if iter % 10 == 0 {
-            println!("{:>6.1} {:>9} {:>7.0} {study:>6.2} {loss:>6.3} {rolls:>6.0} {deals:>6.1} {draws:>6.1}", begin.elapsed().as_secs_f32() / 60.0, net.games, o.games as f32 / (play + study));
+        let now = begin.elapsed().as_secs_f32();
+        if now - looked >= 15.0 {
+            looked = now;
+            std::mem::take(&mut look).show(now / 60.0, net.games);
         }
     }
 }
 
-/// Styles that win get played more. Nobody decides what fair haggling is.
-pub(crate) fn learn_styles<'a>(styles: &mut [f32], seats: impl Iterator<Item = &'a (usize, f32)>) {
-    let mut won = vec![(0.0f32, 0.0f32); styles.len()];
-    for &(i, w) in seats {
-        won[i].0 += w;
-        won[i].1 += 1.0;
+/// Things said between two rounds of learning to haggle. One game says little
+/// about any of them, so it takes a lot.
+const ENOUGH: usize = 16_384;
+
+/// Learns to haggle once enough has been said.
+pub(crate) fn learn_haggling(h: &mut Haggler, adam: &mut Adam, said: &mut Vec<Said>, anneal: f32, rng: &mut Rng) {
+    if said.len() >= ENOUGH {
+        h.learn(adam, said, 0.002 * (0.1 + 0.9 * anneal), 0.003 + 0.007 * anneal, rng);
+        said.clear();
     }
-    for (w, (sum, n)) in styles.iter_mut().zip(won) {
-        if n > 0.0 {
-            *w *= (sum / n * (n / (n + 20.0))).exp();
+}
+
+/// What players said since the last look, and how the games went.
+#[derive(Default)]
+struct Look {
+    games: f32,
+    rolls: f32,
+    offers: f32,
+    deals: f32,
+    cut: f32,
+    loss: f32,
+    rounds: f32,
+    secs: f32,
+    asks: Vec<f32>,
+    opens: f32,
+    answers: [f32; 3],
+}
+
+impl Look {
+    fn add(&mut self, p: &Played) {
+        self.games += 1.0;
+        self.rolls += p.rolls as f32;
+        self.offers += p.offers as f32;
+        self.deals += p.deals as f32;
+        self.cut += p.draw as u8 as f32;
+        for x in &p.said {
+            let ask = ASKS.get(x.did);
+            if x.facts[0] == 1.0 {
+                self.opens += 1.0;
+                self.asks.extend(ask);
+            } else {
+                self.answers[if x.did == TAKE { 0 } else if ask.is_some() { 1 } else { 2 }] += 1.0;
+            }
         }
     }
-    let total: f32 = styles.iter().sum();
-    for w in styles.iter_mut() {
-        *w = (*w / total).max(0.004);
+
+    fn show(&self, minutes: f32, games: u64) {
+        let n = self.asks.len().max(1) as f32;
+        let mean = self.asks.iter().sum::<f32>() / n;
+        let sd = (self.asks.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / n).sqrt();
+        let all = self.answers.iter().sum::<f32>().max(1.0) / 100.0;
+        let [yes, counter, no] = self.answers.map(|x| x / all);
+        let g = self.games;
+        println!(
+            "{minutes:>6.2} {games:>9} {:>7.0} {:>6.3} {:>6.0} {:>5.1} {:>7.1} {:>6.1} {:>5.0}% {:>4.0}% +-{:<3.0} {yes:>4.0}% {counter:>6.0}% {no:>4.0}%",
+            g / self.secs, self.loss / self.rounds, self.rolls / g, 100.0 * self.cut / g, self.offers / g, self.deals / g, 100.0 * self.asks.len() as f32 / self.opens.max(1.0), mean * 100.0, sd * 100.0
+        );
     }
-    let total: f32 = styles.iter().sum();
-    styles.iter_mut().for_each(|w| *w /= total);
 }

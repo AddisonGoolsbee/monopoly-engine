@@ -44,6 +44,9 @@ enum Cmd {
         lambda: f32,
         #[arg(long, default_value_t = 0.01)]
         explore: f32,
+        /// 1 grades haggling only on who won. Lower leans on the odds along the way
+        #[arg(long, default_value_t = train::PATIENCE)]
+        patience: f32,
         /// Table sizes to train on, all mixed together
         #[arg(long, value_delimiter = ',', default_value = "2,3,4,5", value_parser = clap::value_parser!(u8).range(2..=6))]
         tables: Vec<u8>,
@@ -132,9 +135,9 @@ fn run(c: Cli, rules: impl Fn(&str) -> Result<Rules, String>, own: impl Fn(&str)
         None => load(r, path),
     };
     match c.cmd {
-        Cmd::Train { out, from, minutes, games, lr, lambda, explore, tables, keep, passes } => {
+        Cmd::Train { out, from, minutes, games, lr, lambda, explore, patience, tables, keep, passes } => {
             let start = from.map(|f| Net::load(&f)).transpose()?;
-            let o = train::Opts { minutes, threads: c.threads, games, lr, lambda, explore, seed: c.seed, out, tables: tables.iter().map(|&n| n as usize).collect(), keep, passes };
+            let o = train::Opts { minutes, threads: c.threads, games, lr, lambda, explore, patience, seed: c.seed, out, tables: tables.iter().map(|&n| n as usize).collect(), keep, passes };
             train::train(&r, start, &o);
         }
         Cmd::Duel { a, b, games } => {

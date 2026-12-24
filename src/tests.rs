@@ -198,8 +198,8 @@ fn search_finds_deals_that_pay_everyone() {
     let before = value(&net, &r, &s);
     let mut found = 0;
     for me in 0..3 {
-        let ask = Ask { net: &net, r: &r, s: &s, me, share: 0.5, with: 0b1111 };
-        let Some(d) = best_offer(&ask, &mut Book::default()) else { continue };
+        let ask = Ask { net: &net, r: &r, s: &s, me, share: 0.5 };
+        let Some(d) = best_offer(&ask, &Book::default().leads(&net, &r, &s, me, 0b1111)) else { continue };
         println!("P{me}: {}", d.describe(&r));
         assert!(d.legal(&r, &s), "{}", d.describe(&r));
         let after = value(&net, &r, &d.apply(&r, &s).unwrap());

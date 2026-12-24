@@ -6,10 +6,11 @@
 //! plain `Net` that plays as fast as any other. Everything is trained together,
 //! on games under many different mixes.
 
-use crate::net::{Adam, Net, adam_step, PARAMS, STYLES};
+use crate::haggle::{Haggler, Said, WEIGHTS};
+use crate::net::{Adam, Net, adam_step, PARAMS};
 use crate::rng::Rng;
 use crate::rules::Rules;
-use crate::train::{CUT, Opts, Played, Sample, learn_styles, self_play, spread};
+use crate::train::{CUT, Opts, Played, Sample, learn_haggling, self_play, spread};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
@@ -29,7 +30,8 @@ pub struct Family {
     pub names: Vec<String>,
     /// The base net, then one patch per rule.
     w: Vec<f32>,
-    styles: [f32; STYLES * STYLES],
+    /// Shared by every ruleset.
+    haggler: Haggler,
     games: u64,
 }
 
@@ -48,7 +50,7 @@ impl Family {
     pub fn new(base: &Net, names: &[&str]) -> Self {
         let mut w = base.w.clone();
         w.resize(PARAMS * (1 + names.len()), 0.0);
-        Family { names: names.iter().map(|n| n.to_string()).collect(), w, styles: base.styles, games: base.games }
+        Family { names: names.iter().map(|n| n.to_string()).collect(), w, haggler: base.haggler.clone(), games: base.games }
     }
 
     /// The same family for another list of rules. New ones start blank.
@@ -68,14 +70,14 @@ impl Family {
         let mut net = Net::new(0);
         blend(&mut net.w, &self.w, mix);
         net.refresh();
-        (net.styles, net.games, net.rules) = (self.styles, self.games, r.id);
+        (net.haggler, net.games, net.rules) = (self.haggler.clone(), self.games, r.id);
         net
     }
 
     pub fn save(&self, path: &str) -> std::io::Result<()> {
         let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
         writeln!(f, "{} {} {}", PARAMS, self.games, self.names.join(" "))?;
-        for x in self.styles.iter().chain(&self.w) {
+        for x in self.haggler.w.iter().chain(&self.w) {
             f.write_all(&x.to_le_bytes())?;
         }
         f.flush()
@@ -92,11 +94,11 @@ impl Family {
         let games = head.next().and_then(|x| x.parse().ok()).ok_or_else(bad)?;
         let names: Vec<String> = head.map(String::from).collect();
         let x: Vec<f32> = b[end + 1..].chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
-        if params != PARAMS || x.len() != STYLES * STYLES + PARAMS * (1 + names.len()) {
+        if params != PARAMS || x.len() != WEIGHTS + PARAMS * (1 + names.len()) {
             return Err(bad());
         }
-        let (styles, w) = x.split_at(STYLES * STYLES);
-        Ok(Family { names, w: w.to_vec(), styles: styles.try_into().unwrap(), games })
+        let (talk, w) = x.split_at(WEIGHTS);
+        Ok(Family { names, w: w.to_vec(), haggler: Haggler { w: talk.to_vec() }, games })
     }
 
     /// Learns every ruleset in `tables` at once.
@@ -105,6 +107,8 @@ impl Family {
         let mut now = self;
         let mut avg = now.clone();
         let mut adam = Adam::new(now.w.len());
+        let mut talk = Adam::new(WEIGHTS);
+        let mut said: Vec<Said> = vec![];
         let mut rng = Rng::new(o.seed ^ 0xFA_417);
         let mut pools: Vec<Vec<Sample>> = tables.iter().map(|_| vec![]).collect();
         let cap = 400_000 / tables.len();
@@ -123,12 +127,13 @@ impl Family {
             let nets: Vec<Arc<Net>> = spread(o.threads, picked.len(), |i| Arc::new(avg.net(&tables[picked[i]].0, tables[picked[i]].1)));
             let seed = rng.next();
             let clock = Instant::now();
-            let played: Vec<Played> = spread(o.threads, picked.len() * 8, |i| {
+            let mut played: Vec<Played> = spread(o.threads, picked.len() * 8, |i| {
                 self_play(&tables[picked[i / 8]].0, &nets[i / 8], &[], o, o.lambda, explore, seed.wrapping_add(i as u64))
             });
             let play = clock.elapsed().as_secs_f32();
             now.games += played.len() as u64;
-            learn_styles(&mut now.styles, played.iter().flat_map(|p| &p.seats));
+            said.extend(played.iter_mut().flat_map(|p| p.said.drain(..)));
+            learn_haggling(&mut now.haggler, &mut talk, &mut said, anneal, &mut rng);
             let rolls = played.iter().map(|p| p.rolls as f32).sum::<f32>() / played.len() as f32;
             let mut fresh = 0;
             for (i, x) in played.into_iter().enumerate().flat_map(|(i, p)| p.samples.into_iter().map(move |x| (i, x))) {
@@ -146,7 +151,7 @@ impl Family {
             let clock = Instant::now();
             let loss = learn(&tables, &mut now, &mut avg, &mut adam, &pools, &ready, &mut rng, steps, o.threads, o.lr * (0.05 + 0.95 * anneal));
             let study = clock.elapsed().as_secs_f32();
-            (avg.games, avg.styles) = (now.games, now.styles);
+            (avg.games, avg.haggler) = (now.games, now.haggler.clone());
             iter += 1;
             if iter % 20 == 0 {
                 println!("{:>5.1} min {:>8} games {:>6.0}/s  study {study:.2}s  loss {loss:.3}  rolls {rolls:.0}", begin.elapsed().as_secs_f32() / 60.0, now.games, o.games as f32 / (play + study));

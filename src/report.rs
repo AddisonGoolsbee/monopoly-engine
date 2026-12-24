@@ -1,7 +1,8 @@
 use crate::agent::{Agent, Brain, value, worth};
 use crate::feel::{feel, show};
 use crate::game::{Event, Game};
-use crate::net::{HOLD, Net, OPEN, STYLES};
+use crate::haggle::{ASKS, TAKE, WALK};
+use crate::net::Net;
 use crate::options::Act;
 use crate::rng::Rng;
 use crate::rules::{Kind, Rules, SPACES};
@@ -31,6 +32,9 @@ struct Seen {
     first_set: Vec<u32>,
     prices: Vec<(usize, f64)>,
     busts: f64,
+    /// Openings by what was asked for. Answers by move.
+    opens: [f64; WALK + 1],
+    answers: [f64; 3],
 }
 
 /// A table of players using `net`, and the dice for their game.
@@ -56,7 +60,8 @@ fn cash_value(net: &Net, r: &Rules, s: &State, p: usize, sp: usize) -> f64 {
 }
 
 fn one(r: &Rules, net: &Arc<Net>, seed: u64) -> Seen {
-    let (agents, rng) = table(r, net, seed);
+    let (mut agents, rng) = table(r, net, seed);
+    agents.iter_mut().for_each(|a| a.clock = Some(0));
     let mut x = Seen { offered: vec![[0.0; 2]; SPACES], ..Default::default() };
     let mut had: [[bool; 10]; MAXP] = Default::default();
     let mut watch = |s: &State, p: usize, e: Event| match e {
@@ -111,7 +116,15 @@ fn one(r: &Rules, net: &Arc<Net>, seed: u64) -> Seen {
     g.on_event = Some(&mut watch);
     g.play();
     let (s, t) = (g.s, g.tally.clone());
+    let said: Vec<_> = g.agents.iter_mut().flat_map(|a| a.said.drain(..)).collect();
     drop(g);
+    for y in said {
+        if y.facts[0] == 1.0 {
+            x.opens[y.did] += 1.0;
+        } else {
+            x.answers[if y.did == TAKE { 0 } else if y.did == WALK { 2 } else { 1 }] += 1.0;
+        }
+    }
     x.rolls = s.rolls as f64;
     x.offers = t.offers as f64;
     x.counters = t.counters as f64;
@@ -145,6 +158,8 @@ fn add(a: &mut Seen, b: Seen) {
     f(&mut a.big_deals, b.big_deals);
     f(&mut a.assets, b.assets);
     f(&mut a.busts, b.busts);
+    a.opens.iter_mut().zip(b.opens).for_each(|(a, b)| *a += b);
+    a.answers.iter_mut().zip(b.answers).for_each(|(a, b)| *a += b);
     for i in 0..MAXP {
         a.seat_wins[i] += b.seat_wins[i];
         a.levels[i] += b.levels[i];
@@ -212,12 +227,11 @@ pub fn report(r: &Rules, net: &Arc<Net>, games: usize, threads: usize, seed: u64
     println!("\n## Trading, per game");
     println!("{:.1} offers, {:.1} counters, {:.1} deals", x.offers / n, x.counters / n, x.deals / n);
     println!("{:.1} completed a set, {:.1} had 3+ players, {:.1} deeds and cards per deal", x.set_deals / n, x.big_deals / n, x.assets / x.deals.max(1.0));
-    let mut st: Vec<(f32, usize)> = net.styles.iter().copied().zip(0..).collect();
-    st.sort_by(|a, b| b.0.total_cmp(&a.0));
-    println!("haggling styles that won out, for 2 player deals:");
-    for (w, i) in st.iter().take(4) {
-        println!("  {:>3.0}%  asks for {:.0}% of the gain, settles for {:.0}%", w * 100.0, OPEN[i / STYLES] * 100.0, HOLD[i % STYLES] * 100.0);
-    }
+    let asked: f64 = x.opens[..TAKE].iter().sum();
+    println!("opens with an offer {:.0}% of the time it sees a deal, and asks for this share of the gain:", pct(asked, x.opens.iter().sum()));
+    println!("  {}", ASKS.iter().zip(x.opens).map(|(a, n)| format!("{:.0}%: {:.0}%", a * 100.0, pct(n, asked))).collect::<Vec<_>>().join("  "));
+    let all = x.answers.iter().sum();
+    println!("answers an offer: takes it {:.0}%, counters {:.0}%, walks {:.0}%", pct(x.answers[0], all), pct(x.answers[1], all), pct(x.answers[2], all));
 }
 
 /// Prints one game, with the net's win odds after each deal and build.

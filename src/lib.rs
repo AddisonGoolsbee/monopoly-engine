@@ -9,6 +9,7 @@ pub mod family;
 pub mod features;
 pub mod feel;
 pub mod game;
+pub mod haggle;
 pub mod net;
 pub mod options;
 pub mod report;

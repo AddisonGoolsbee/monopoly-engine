@@ -1,18 +1,21 @@
-use crate::net::{HOLD, Memory, Net, OPEN, STYLES};
+use crate::haggle::{ASKS, Said, TAKE, View, WALK};
+use crate::net::{Memory, Net};
 use crate::options::{Act, Opt};
 use crate::rng::Rng;
 use crate::rules::{GROUPS, Kind, Rules, SPACES};
-use crate::search::{Ask, Book, best_offer, price};
+use crate::search::{Ask, Book, best_offer, odds_change, price};
 use crate::state::{DRAW, MAXP, NONE, State};
 use crate::trade::{Deal, bits, seats, tradeable};
 use std::sync::Arc;
 
-pub const ROUNDS: usize = 4;
 /// Smallest gain in win odds worth shaking hands over. The search tries so
 /// many deals that small gains are mostly the net being wrong.
 pub const EDGE: f32 = 0.01;
 /// Smallest gain worth acting on. Below this it's net noise.
 const NUDGE: f32 = 0.002;
+
+/// Every share a player can ask for, as moves.
+const ASK: u16 = (1 << ASKS.len()) - 1;
 
 pub enum Reply {
     Accept,
@@ -37,13 +40,17 @@ pub struct Habit {
 pub struct Agent {
     pub brain: Brain,
     pub me: usize,
-    pub style: usize,
     /// Self-play noise. Zero when playing for real.
     pub explore: f32,
     /// Always or never makes some move, to see what choosing is worth.
     pub habit: Option<Habit>,
+    /// Leans this player toward stubborn or soft for a whole training game.
+    mood: f32,
+    /// How far into the game it is, when what gets said should be kept.
+    pub clock: Option<usize>,
+    pub said: Vec<Said>,
     rng: Rng,
-    said: Option<Deal>,
+    last: Option<Deal>,
 }
 
 thread_local! {
@@ -91,18 +98,8 @@ pub fn outcome(s: &State) -> [f32; MAXP] {
 
 impl Agent {
     pub fn new(brain: Brain, me: usize, explore: f32, mut rng: Rng) -> Self {
-        let mut style = 0;
-        if let Brain::Net(net) = &brain {
-            let mut x = rng.unit();
-            for (i, w) in net.styles.iter().enumerate() {
-                style = i;
-                x -= w;
-                if x < 0.0 {
-                    break;
-                }
-            }
-        }
-        Agent { brain, me, style, explore, habit: None, rng, said: None }
+        let mood = if explore > 0.0 && rng.unit() < 0.3 { rng.normal() * 1.5 } else { 0.0 };
+        Agent { brain, me, explore, habit: None, mood, clock: None, said: vec![], rng, last: None }
     }
 
     pub fn net(&self) -> Option<Arc<Net>> {
@@ -185,9 +182,15 @@ impl Agent {
                     return self.random_deal(r, s);
                 }
                 let with = s.players().fold(0, |m, p| m | 1 << p) & !no;
-                let ask = Ask { net: &net, r, s, me, share: OPEN[self.style / STYLES], with };
-                self.said = best_offer(&ask, book);
-                self.said
+                let leads = book.leads(&net, r, s, me, with);
+                let top = leads.first()?;
+                let before = value(&net, r, s);
+                let other = book.elsewhere(&net, r, s, me, top.deal.members());
+                let view = View { r, s, me, deal: &top.deal, round: 0, before: &before, bare: &top.odds, terms: None, other };
+                let did = self.say(&net, &view, ASK | 1 << WALK);
+                let share = *ASKS.get(did)?;
+                self.last = best_offer(&Ask { net: &net, r, s, me, share }, &leads);
+                self.last
             }
         }
     }
@@ -210,32 +213,42 @@ impl Agent {
                 if self.explore > 0.0 && mine > -0.1 && self.rng.unit() < 0.02 {
                     return Reply::Accept;
                 }
-                let (open, hold) = (OPEN[self.style / STYLES], HOLD[self.style % STYLES]);
-                let late = round as f32 / (ROUNDS - 1) as f32;
-                let floor = open.max(hold) + (hold - open.max(hold)) * late;
-                let joint: f32 = seats(who).map(|p| v1[p] - v0[p]).sum();
-                if mine > EDGE && mine >= floor * 2.0 / who.count_ones() as f32 * joint {
+                let open = ASK | 1 << WALK | ((mine > EDGE) as u16) << TAKE;
+                let terms = std::array::from_fn(|p| v1[p] - v0[p]);
+                let bare = odds_change(&net, r, s, &v0, &deal.assets()).unwrap_or(terms);
+                let other = book.elsewhere(&net, r, s, me, who);
+                let view = View { r, s, me, deal, round: round + 1, before: &v0, bare: &bare, terms: Some(&terms), other };
+                let did = self.say(&net, &view, open);
+                if did == TAKE {
                     return Reply::Accept;
                 }
-                if round + 1 >= ROUNDS {
-                    return Reply::Reject;
-                }
-                let ask = Ask { net: &net, r, s, me, share: floor, with: who };
+                let Some(&share) = ASKS.get(did) else { return Reply::Reject };
+                let ask = Ask { net: &net, r, s, me, share };
                 let counter = match price(&ask, &v0, deal, who, deal.cash.map(|c| c as f32), [0.0003; MAXP]) {
-                    None if round == 0 => best_offer(&ask, book),
+                    None if round == 0 => best_offer(&ask, &book.leads(&net, r, s, me, who)),
                     same => same.map(|x| x.deal),
                 };
                 match counter {
                     // Already the best price this player can get.
                     Some(d) if d == *deal && mine > EDGE => Reply::Accept,
-                    Some(d) if d != *deal && self.said != Some(d) => {
-                        self.said = Some(d);
+                    Some(d) if d != *deal && self.last != Some(d) => {
+                        self.last = Some(d);
                         Reply::Counter(d)
                     }
                     _ => Reply::Reject,
                 }
             }
         }
+    }
+
+    /// Picks what to say, and keeps it for learning.
+    fn say(&mut self, net: &Net, view: &View, open: u16) -> usize {
+        let facts = view.facts();
+        let (did, odds, real) = net.haggler.pick(&facts, open, self.mood, &mut self.rng);
+        if let Some(at) = self.clock {
+            self.said.push(Said { facts, open, did, odds, real, at, before: view.before[self.me], grade: 0.0 });
+        }
+        did
     }
 
     /// Something no net would think of, so training sees what happens next.
