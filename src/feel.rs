@@ -60,6 +60,11 @@ pub struct Feel {
     pub moves: Vec<Move>,
     /// Landings that would have cost rent if the owner could collect.
     pub let_off: f64,
+    /// The same for houses and hotels only: landings, and the rent they saved.
+    pub dodges: f64,
+    pub dodged: f64,
+    /// Rolls while some rival's houses can't charge anybody.
+    pub amnesty: f64,
     /// Share of the deeds outside a full set that are mortgaged.
     pub loose: f64,
     /// By group: full sets made per game, and how many of those by someone who
@@ -178,6 +183,7 @@ fn one(r: &Rules, net: &Arc<Net>, seed: u64) -> One {
     let mut menu = (u32::MAX, 0);
     let mut watch = |s: &State, p: usize, e: Event| match e {
         Event::Rolled(..) => {
+            x.amnesty += s.players().any(|q| q != p && !r.variant.collects(s, q) && s.owned(q).any(|i| s.level[i] > 0)) as u8 as f64;
             let v = value(net, r, s);
             open = v.iter().all(|&v| v < SURE);
             let before = odds.last().unwrap_or(&v);
@@ -215,7 +221,12 @@ fn one(r: &Rules, net: &Arc<Net>, seed: u64) -> One {
         }
         Event::Landed(sp) if r.board[sp].ownable() => {
             let o = s.owner[sp];
-            x.let_off += (o != NONE && o as usize != p && !s.mort[sp] && !r.variant.collects(s, o as usize)) as u8 as f64;
+            let free = o != NONE && o as usize != p && !s.mort[sp] && !r.variant.collects(s, o as usize);
+            x.let_off += free as u8 as f64;
+            if free && s.level[sp] > 0 {
+                x.dodges += 1.0;
+                x.dodged += s.rent(r, sp, 0) as f64;
+            }
         }
         Event::BuysFor(_) => x.bought_for += 1.0,
         Event::Deal(d) => {
@@ -310,6 +321,9 @@ pub fn feel(r: &Rules, net: &Arc<Net>, games: usize, threads: usize, seed: u64) 
             })
             .collect(),
         let_off: mean(&|x| x.let_off),
+        dodges: mean(&|x| x.dodges),
+        dodged: mean(&|x| x.dodged),
+        amnesty: mean(&|x| x.amnesty),
         loose: sum(&|x| x.loose[0]) / sum(&|x| x.loose[1]).max(1.0),
         sets: (0..r.groups.len()).map(|g| [0, 1].map(|j| mean(&|x| x.sets[g][j]))).collect(),
     }
