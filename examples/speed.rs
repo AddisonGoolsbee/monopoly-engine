@@ -1,7 +1,7 @@
-//! Nanoseconds per position: reading the board, and the net itself.
+//! Nanoseconds per position: asking the net, and listing its inputs for learning.
 use monopoly_engine::agent::{Agent, Brain};
 use monopoly_engine::features::{Features, extract};
-use monopoly_engine::{game::Game, net::Net, rng::Rng, rules::Rules};
+use monopoly_engine::{game::Game, net::{Memory, Net}, rng::Rng, rules::Rules};
 use std::{hint::black_box, sync::Arc, time::Instant};
 
 fn main() {
@@ -17,6 +17,7 @@ fn main() {
         seen.extend(g.trail.take().unwrap());
     }
     let mut f = Features::default();
+    let mut m = Memory::default();
     let mut sum = 0.0;
     let time = |name: &str, go: &mut dyn FnMut(&monopoly_engine::state::State)| {
         let mut best = f64::MAX;
@@ -27,11 +28,7 @@ fn main() {
         }
         println!("{name}: {best:.0} ns");
     };
-    time("board", &mut |s| extract(&r, black_box(s), &mut f));
-    time("both", &mut |s| {
-        extract(&r, black_box(s), &mut f);
-        sum += net.predict(&f)[0];
-    });
-    let used: usize = f.of.iter().map(|a| a.n).sum();
-    println!("inputs in the last one: {used}, check {:.6}", sum / seen.len() as f32 / 15.0);
+    time("odds", &mut |s| sum += net.odds(&r, black_box(s), &mut m)[0]);
+    time("inputs for learning", &mut |s| extract(&r, black_box(s), &mut f));
+    println!("check {:.6}", sum / seen.len() as f32 / 15.0);
 }

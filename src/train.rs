@@ -165,7 +165,7 @@ fn learn(r: &Rules, net: &mut Net, avg: &mut Net, adam: &mut Adam, pool: &[Sampl
             adam.step(&mut w.w, &sum, lr);
             w.refresh();
             for (a, w) in avg.w.iter_mut().zip(&w.w) {
-                *a += (w - *a) * 0.004;
+                *a += (w - *a) * 0.015;
             }
         }
     });
@@ -200,7 +200,8 @@ pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
     let mut avg = net.clone();
     let mut rng = Rng::new(o.seed ^ 0xABCD);
     let mut pool: Vec<Sample> = vec![];
-    let cap = 400_000;
+    // About two rounds of games. Older positions teach what a weaker net thought.
+    let cap = 120_000;
     let mut write = 0;
     let mut old: Vec<Arc<Net>> = if fresh_start { vec![] } else { vec![Arc::new(net.clone())] };
     let mut past: Vec<(f32, Arc<Net>)> = vec![];
@@ -235,7 +236,7 @@ pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
             old.push(shared.clone());
         }
         // A net that knows nothing learns faster from who won than from its own guesses.
-        let lambda = if fresh_start { o.lambda + (1.0 - o.lambda) * (1.0 - done / 0.3).max(0.0) } else { o.lambda };
+        let lambda = if fresh_start { o.lambda + (1.0 - o.lambda) * (1.0 - done / 0.6).max(0.0) } else { o.lambda };
         let seed = rng.next();
         let clock = Instant::now();
         let played = spread(o.threads, o.games, |i| self_play(&tables[i % tables.len()], &shared, &old, o, lambda, explore, seed.wrapping_add(i as u64)));

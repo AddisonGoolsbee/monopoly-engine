@@ -1,7 +1,7 @@
 use crate::agent::{Agent, Brain, outcome, value};
 use crate::features::{Features, extract};
 use crate::game::Game;
-use crate::net::{Net, PARAMS};
+use crate::net::{Memory, Net, PARAMS};
 use crate::options::{self, Act};
 use crate::rng::Rng;
 use crate::rules::{Heir, Rules};
@@ -248,6 +248,39 @@ fn random_and_bot_games_keep_the_books() {
     }
 }
 
+/// `odds` keeps work from the last position. Jumping between games, nets and
+/// rules must not leave anything stale behind.
+#[test]
+fn remembering_the_last_position_changes_nothing() {
+    let mut rich = official();
+    rich.id ^= 1;
+    for b in &mut rich.board {
+        b.rent = b.rent.map(|x| 3 * x);
+    }
+    let mut games = vec![];
+    for (i, r) in [official(), rich, official().seat(2)].into_iter().enumerate() {
+        let net = Arc::new(Net::new(i as u64));
+        let agents = (0..r.players).map(|p| Agent::new(Brain::Net(net.clone()), p, 0.05, Rng::new(p as u64))).collect();
+        let mut g = Game::new(&r, agents, Rng::new(9));
+        g.trail = Some(vec![]);
+        g.play();
+        let trail = g.trail.take().unwrap();
+        games.push((r, net, trail));
+    }
+    let mut m = Memory::default();
+    let mut f = Features::default();
+    let mut rng = Rng::new(1);
+    for _ in 0..20_000 {
+        let (r, net, trail) = &games[rng.below(games.len())];
+        let at = rng.below(trail.len());
+        for s in &trail[at..(at + 3).min(trail.len())] {
+            extract(r, s, &mut f);
+            let (a, b) = (net.odds(r, s, &mut m), net.forward(&f).p);
+            assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5), "{a:?} vs {b:?}");
+        }
+    }
+}
+
 #[test]
 fn gradients_match_finite_differences() {
     let r = official();
@@ -259,8 +292,6 @@ fn gradients_match_finite_differences() {
     let mut net = Net::new(3);
     let mut f = Features::default();
     extract(&r, &s, &mut f);
-    let (a, b) = (net.predict(&f), net.forward(&f).p);
-    assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5));
     let y = [0.2, 0.5, 0.3, 0.0, 0.0, 0.0];
     let mut g = vec![0.0; PARAMS];
     net.backward(&f, &y, &mut g);

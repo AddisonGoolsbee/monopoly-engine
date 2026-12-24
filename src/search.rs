@@ -13,7 +13,8 @@ use crate::agent::{EDGE, value};
 use crate::net::Net;
 use crate::rules::{Rules, SPACES, TradeItem};
 use crate::state::{Debt, MAXP, State};
-use crate::trade::{CARD0, Deal, bits, seats, tradeable};
+use std::collections::BinaryHeap;
+use crate::trade::{ASSETS, CARD0, Deal, bits, seats, tradeable};
 
 /// Deals kept and extended at each step.
 const BEAM: usize = 6;
@@ -187,10 +188,23 @@ fn find(net: &Net, r: &Rules, s: &State, of: Owner, board: Board, last: Option<P
         })
     };
     let (known, age) = reusable(r, &page.board, last);
-    let mut small: Vec<Plan> = vec![];
-    let mut add = |deal: Deal| match known.iter().find(|p| p.deal.same_assets(&deal)) {
-        Some(p) => small.push(Plan { score: money.score(p.who, &p.odds), slope: money.slope, ..p.clone() }),
-        None => small.extend(plan(deal)),
+    // Where each known one is, by its first asset, who gets it and how many move.
+    let mut at = [[[u16::MAX; ASSETS]; MAXP]; 2];
+    let slot = |d: &Deal| {
+        let x = d.moves.trailing_zeros() as usize;
+        ((d.moves.count_ones() > 1) as usize, d.to[x] as usize, x)
+    };
+    for (i, p) in known.iter().enumerate() {
+        let (many, to, x) = slot(&p.deal);
+        at[many][to][x] = i as u16;
+    }
+    let mut small: Vec<Plan> = Vec::with_capacity(128);
+    let mut add = |deal: Deal| {
+        let (many, to, x) = slot(&deal);
+        match known.get(at[many][to][x] as usize).filter(|p| p.deal.same_assets(&deal)) {
+            Some(p) => small.push(Plan { score: money.score(p.who, &p.odds), slope: money.slope, ..p.clone() }),
+            None => small.extend(plan(deal)),
+        }
     };
     let mut open = 0;
     for &p in &players {
@@ -213,12 +227,15 @@ fn find(net: &Net, r: &Rules, s: &State, of: Owner, board: Board, last: Option<P
             }
         }
     }
-    let best = |v: &mut Vec<Plan>| v.sort_by(|a, b| b.score.total_cmp(&a.score));
-    let mut all = small.clone();
-    best(&mut all);
-    let mut beam: Vec<Plan> = all.iter().take(BEAM).cloned().collect();
+    let best = |v: &[Plan]| -> Vec<Plan> {
+        let mut top: Vec<usize> = (0..v.len()).collect();
+        top.sort_by(|&a, &b| v[b].score.total_cmp(&v[a].score));
+        top.into_iter().take(BEAM).map(|i| v[i].clone()).collect()
+    };
+    let mut beam = best(&small);
+    let mut all: Vec<Plan> = small.iter().filter(|p| p.each() > EDGE).cloned().collect();
     for _ in 0..STEPS {
-        let mut guesses: Vec<(f32, usize, usize)> = vec![];
+        let mut guesses: Vec<(i32, usize, usize)> = Vec::with_capacity(BEAM * small.len());
         for (i, a) in beam.iter().enumerate() {
             for (j, b) in small.iter().enumerate() {
                 let who = a.who | b.who;
@@ -226,14 +243,19 @@ fn find(net: &Net, r: &Rules, s: &State, of: Owner, board: Board, last: Option<P
                     continue;
                 }
                 let odds = std::array::from_fn(|p| a.odds[p] + b.odds[p]);
-                guesses.push((money.score(who, &odds), i, j));
+                let guess = money.score(who, &odds);
+                if guess >= a.score && guess > 0.0 {
+                    // Positive floats sort the same as their bits.
+                    guesses.push((guess.to_bits() as i32, i, j));
+                }
             }
         }
-        guesses.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        // Only the top few get used, so don't sort them all.
+        let mut guesses = BinaryHeap::from(guesses);
         let mut tried: Vec<Deal> = vec![];
         let mut grown: Vec<Plan> = vec![];
-        for (guess, i, j) in guesses {
-            if tried.len() == TRIES || guess < beam[i].score {
+        while let Some((_, i, j)) = guesses.pop() {
+            if tried.len() == TRIES {
                 break;
             }
             let deal = beam[i].deal.and(&small[j].deal);
@@ -246,8 +268,7 @@ fn find(net: &Net, r: &Rules, s: &State, of: Owner, board: Board, last: Option<P
         if grown.is_empty() {
             break;
         }
-        best(&mut grown);
-        beam = grown.iter().take(BEAM).cloned().collect();
+        beam = best(&grown);
         all.extend(grown);
     }
     all.retain(|p| p.each() > EDGE);

@@ -1,4 +1,4 @@
-use crate::rules::{Heir, Kind, Rules, SPACES};
+use crate::rules::{GROUPS, Heir, Kind, Rules, SPACES};
 
 pub const MAXP: usize = 6;
 pub const NONE: u8 = 255;
@@ -59,6 +59,31 @@ impl State {
             debt: Debt::default(),
             tags: [[0; TAGS]; MAXP],
         }
+    }
+
+    /// A 64 bit hash of the whole position.
+    pub fn key(&self) -> u64 {
+        let mut h = [0x9E37_79B9_7F4A_7C15u64, 0xD1B5_4A32_D192_ED03];
+        let mut mix = |a: u64, b: u64| {
+            let x = (h[0] ^ a) as u128 * (h[1] ^ b) as u128;
+            h = [x as u64 ^ b.rotate_left(29), (x >> 64) as u64 ^ a];
+        };
+        let State { np, next, winner, alive, cash, pos, jail, jail_cards, owner, level, mort, pot, houses, hotels, rolls, debt, tags } = *self;
+        let word = |b: &[u8]| b.iter().fold(0u64, |a, &b| a << 8 | b as u64);
+        let mort = mort.map(|x| x as u8);
+        for ((a, b), c) in owner.as_chunks::<8>().0.iter().zip(level.as_chunks::<8>().0).zip(mort.as_chunks::<8>().0) {
+            // Levels fit in 3 bits and mortgages in 1, so they share a word.
+            mix(u64::from_le_bytes(*a), u64::from_le_bytes(*b) | u64::from_le_bytes(*c) << 3);
+        }
+        for c in cash.as_chunks::<4>().0.iter().chain(&[[cash[4], cash[5], pot, rolls as i32]]) {
+            mix(c[0] as u32 as u64 | (c[1] as u32 as u64) << 32, c[2] as u32 as u64 | (c[3] as u32 as u64) << 32);
+        }
+        mix(word(&pos) << 16 | word(&jail_cards), word(&jail) << 16 | word(&[next, winner]));
+        mix(word(&alive.map(|x| x as u8)) << 8 | np as u64, word(&[houses as u8, hotels as u8, debt.who, debt.to]) | (debt.amount as u32 as u64) << 32);
+        for t in tags.as_chunks::<2>().0 {
+            mix(word(&t[0]), word(&t[1]));
+        }
+        (h[0] ^ h[1].rotate_left(32)).max(1)
     }
 
     pub fn over(&self) -> bool {
@@ -197,43 +222,56 @@ impl State {
         self.cash[self.owner[sp] as usize] += (from - to) as i32 * r.board[sp].house / 2;
     }
 
+    /// What `p` can sell or mortgage in a group for the least expected rent per
+    /// dollar, as (rent lost, space, is it a house).
+    fn cheapest(&self, r: &Rules, p: usize, g: usize) -> Option<(f32, usize, bool)> {
+        let held = self.in_group(r, p, g);
+        if held == 0 {
+            return None;
+        }
+        let set = held == r.groups[g].len() && r.board[r.groups[g][0]].kind == Kind::Street;
+        if set && let Some(sp) = self.sell_spot(r, g) {
+            let s = &r.board[sp];
+            let l = self.level[sp] as usize;
+            return Some(((s.rent[l] - s.rent[l - 1]) as f32 * r.landing[sp] / (s.house as f32 / 2.0), sp, true));
+        }
+        let mut best: Option<(f32, usize, bool)> = None;
+        for &sp in &r.groups[g] {
+            if self.owns(p, sp) && !self.mort[sp] {
+                let loss = self.rent_with(r, sp, 7, held) as f32 * r.landing[sp] / r.board[sp].mortgage as f32 * if set { 4.0 } else { 1.0 };
+                if best.is_none_or(|b| loss < b.0) {
+                    best = Some((loss, sp, false));
+                }
+            }
+        }
+        best
+    }
+
     /// Raises cash to `target`, giving up the least expected rent per dollar first.
     pub fn raise_cash(&mut self, r: &Rules, p: usize, target: i32, protect: Option<usize>) -> bool {
+        if self.cash[p] >= target {
+            return true;
+        }
+        // The best thing to give up in each group. Only the one just used changes.
+        let mut offers: [Option<(f32, usize, bool)>; GROUPS] = [None; GROUPS];
+        for g in (0..r.groups.len()).filter(|&g| Some(g) != protect) {
+            offers[g] = self.cheapest(r, p, g);
+        }
         while self.cash[p] < target {
             let mut best: Option<(f32, usize, bool)> = None;
-            for g in 0..r.groups.len() {
-                if Some(g) == protect {
-                    continue;
-                }
-                if let Some(sp) = self.sell_spot(r, g) {
-                    if !self.owns(p, sp) {
-                        continue;
-                    }
-                    let s = &r.board[sp];
-                    let l = self.level[sp] as usize;
-                    let loss = (s.rent[l] - s.rent[l - 1]) as f32 * r.landing[sp] / (s.house as f32 / 2.0);
-                    if best.is_none_or(|b| loss < b.0) {
-                        best = Some((loss, sp, true));
-                    }
-                    continue;
-                }
-                let set = r.board[r.groups[g][0]].kind == Kind::Street && self.has_set(r, p, g);
-                for &sp in &r.groups[g] {
-                    if self.owns(p, sp) && !self.mort[sp] {
-                        let s = &r.board[sp];
-                        let loss = self.rent(r, sp, 7) as f32 * r.landing[sp] / s.mortgage as f32
-                            * if set { 4.0 } else { 1.0 };
-                        if best.is_none_or(|b| loss < b.0) {
-                            best = Some((loss, sp, false));
-                        }
-                    }
+            for x in offers.iter().flatten() {
+                if best.is_none_or(|b| x.0 < b.0) {
+                    best = Some(*x);
                 }
             }
-            match best {
-                Some((_, sp, true)) => self.sell(r, sp),
-                Some((_, sp, false)) => self.mortgage(r, sp),
-                None => return false,
+            let Some((_, sp, house)) = best else { return false };
+            if house {
+                self.sell(r, sp);
+            } else {
+                self.mortgage(r, sp);
             }
+            let g = r.board[sp].group;
+            offers[g] = self.cheapest(r, p, g);
         }
         true
     }

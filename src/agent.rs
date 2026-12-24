@@ -1,5 +1,4 @@
-use crate::features::{Features, extract};
-use crate::net::{HOLD, Net, OPEN, STYLES};
+use crate::net::{HOLD, Memory, Net, OPEN, STYLES};
 use crate::options::{Act, Opt};
 use crate::rng::Rng;
 use crate::rules::{GROUPS, Kind, Rules, SPACES};
@@ -48,7 +47,7 @@ pub struct Agent {
 }
 
 thread_local! {
-    static SCRATCH: std::cell::RefCell<Features> = std::cell::RefCell::default();
+    static MEMORY: std::cell::RefCell<Memory> = std::cell::RefCell::default();
 }
 
 /// Win odds for every seat, with any debt settled first.
@@ -66,10 +65,7 @@ pub fn value(net: &Net, r: &Rules, s: &State) -> [f32; MAXP] {
     if s.over() {
         return outcome(s);
     }
-    SCRATCH.with_borrow_mut(|f| {
-        extract(r, s, f);
-        net.predict(f)
-    })
+    MEMORY.with_borrow_mut(|m| net.odds(r, s, m))
 }
 
 /// Win odds after a choice, counting the chance it goes wrong.

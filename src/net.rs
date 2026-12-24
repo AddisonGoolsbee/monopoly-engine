@@ -8,10 +8,12 @@
 //! A model file is three u64s (weight count, games trained, rules id), the
 //! haggling styles, then the weights, all little endian f32.
 
-use crate::features::{Active, Features, INPUTS};
+use crate::features::{Active, Board, EXTRA, Features, INPUTS, OTHER, SCALARS, extras, group_facts, numbers, place};
+use crate::rules::{GROUPS, Rules};
 use crate::rng::Rng;
-use crate::state::MAXP;
+use crate::state::{MAXP, State};
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const H1: usize = 32;
 pub const H2: usize = 32;
@@ -32,6 +34,10 @@ pub const HOLD: [f32; STYLES] = [0.05, 0.2, 0.35, 0.5, 0.65];
 pub struct Net {
     pub w: Vec<f32>,
     gap: Vec<f32>,
+    /// `gap` and the rest weights with rows and columns flipped, for learning.
+    back: Vec<f32>,
+    /// Different after every change to the weights.
+    stamp: u64,
     /// How often each haggling style is played, shaped by who wins with it.
     pub styles: [f32; STYLES * STYLES],
     pub games: u64,
@@ -52,46 +58,122 @@ fn axpy(y: &mut [f32], a: f32, x: &[f32]) {
     }
 }
 
-/// y += sum of a * row. The sums stay in registers for the whole pass.
+/// y += sum of a * row. A multiply-add takes 4 cycles but several can overlap, so
+/// odd and even rows go in separate sums that don't wait on each other.
 #[inline(always)]
 fn mix<const N: usize>(y: &mut [f32; N], n: usize, w: &[f32], pick: impl Fn(usize) -> (usize, f32)) {
     let rows = w.as_chunks::<N>().0;
-    let mut sum = *y;
-    for k in 0..n {
-        let (at, x) = pick(k);
-        let row = &rows[at];
+    let (mut even, mut odd) = (*y, [0.0f32; N]);
+    for k in 0..n / 2 {
+        let ((a, x), (b, z)) = (pick(2 * k), pick(2 * k + 1));
+        let (a, b) = (&rows[a], &rows[b]);
         for j in 0..N {
-            sum[j] = row[j].mul_add(x, sum[j]);
+            even[j] = a[j].mul_add(x, even[j]);
+        }
+        for j in 0..N {
+            odd[j] = b[j].mul_add(z, odd[j]);
         }
     }
-    *y = sum;
+    if n % 2 == 1 {
+        let (a, x) = pick(n - 1);
+        for j in 0..N {
+            even[j] = rows[a][j].mul_add(x, even[j]);
+        }
+    }
+    *y = std::array::from_fn(|j| even[j] + odd[j]);
 }
 
 #[inline(always)]
 fn dot<const N: usize>(a: &[f32; N], b: &[f32; N]) -> f32 {
-    let mut l = [0.0f32; 16];
-    for (a, b) in a.as_chunks::<16>().0.iter().zip(b.as_chunks::<16>().0) {
-        for j in 0..16 {
+    let mut l = [0.0f32; 8];
+    for (a, b) in a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0) {
+        for j in 0..8 {
             l[j] = a[j].mul_add(b[j], l[j]);
         }
     }
-    let mut m = [0.0f32; 4];
-    for j in 0..16 {
-        m[j % 4] += l[j];
-    }
-    m[0] + m[1] + m[2] + m[3]
+    l.iter().sum()
 }
 
-/// Where `h` isn't zero. About half of it is, and those rows add nothing.
-#[inline(always)]
-fn nonzero(h: &[f32; H1]) -> ([u8; H1], usize) {
-    let mut at = [0; H1];
-    let mut n = 0;
-    for (k, &x) in h.iter().enumerate() {
-        at[n] = k as u8;
-        n += (x > 0.0) as usize;
+/// y + sum of x * row, for a whole layer. Kept out of line: inlined into a bigger
+/// function, the compiler uses half width vectors and it runs 2 to 3 times slower.
+/// Odd and even rows go in separate sums, so they don't wait on each other.
+#[inline(never)]
+fn layer<const K: usize, const N: usize>(y: &[f32; N], x: &[f32; K], w: &[f32]) -> [f32; N] {
+    let rows: &[[f32; N]; K] = w.as_chunks::<N>().0.try_into().unwrap();
+    let (mut even, mut odd) = (*y, [0.0f32; N]);
+    for (r, x) in rows.as_chunks::<2>().0.iter().zip(x.as_chunks::<2>().0) {
+        for j in 0..N {
+            even[j] = r[0][j].mul_add(x[0], even[j]);
+        }
+        for j in 0..N {
+            odd[j] = r[1][j].mul_add(x[1], odd[j]);
+        }
     }
-    (at, n)
+    std::array::from_fn(|j| even[j] + odd[j])
+}
+
+fn add<const N: usize>(y: &mut [f32; N], x: &[f32]) {
+    let x: &[f32; N] = x.try_into().unwrap();
+    for j in 0..N {
+        y[j] += x[j];
+    }
+}
+
+/// The first layer's sums for the last position, by color group. Only groups
+/// that changed get added up again. That's most of the work, since a player
+/// thinks about dozens of positions that are nearly the same.
+pub struct Memory {
+    /// Which weights and which rules this is for.
+    of: (u64, u64, usize),
+    board: Board,
+    groups: [[[f32; H1]; MAXP]; GROUPS],
+    /// Who has a deed in each group, one bit each.
+    holds: [u8; GROUPS],
+    sums: [[f32; H1]; MAXP],
+    /// Answers to whole positions. Players often come back to one, like when
+    /// they hold after a move or a deal falls through.
+    seen: Box<[(u64, [f32; MAXP]); SEEN]>,
+}
+
+const SEEN: usize = 1024;
+
+impl Default for Memory {
+    fn default() -> Self {
+        Memory { of: (0, 0, 0), board: Board::default(), groups: [[[0.0; H1]; MAXP]; GROUPS], holds: [0; GROUPS], sums: [[0.0; H1]; MAXP], seen: Box::new([(0, [0.0; MAXP]); SEEN]) }
+    }
+}
+
+/// g += x * d, one row for each x.
+#[inline(never)]
+fn outer(g: &mut [f32], x: &[f32; H1], d: &[f32; H2]) {
+    let rows: &mut [[f32; H2]; H1] = g.as_chunks_mut::<H2>().0.try_into().unwrap();
+    for (g, &x) in rows.iter_mut().zip(x) {
+        if x != 0.0 {
+            for j in 0..H2 {
+                g[j] = d[j].mul_add(x, g[j]);
+            }
+        }
+    }
+}
+
+/// `outer` for the first layer, where only the active inputs have a row.
+#[inline(never)]
+fn spread_rows(g: &mut [f32], a: &Active, d: &[f32; H1]) {
+    let rows = g.as_chunks_mut::<H1>().0;
+    for (&at, &x) in a.at[..a.n].iter().zip(&a.val[..a.n]) {
+        let g = &mut rows[at as usize];
+        for j in 0..H1 {
+            g[j] = d[j].mul_add(x, g[j]);
+        }
+    }
+}
+
+#[inline(never)]
+fn relu_dot(h: &mut [f32; H2], out: &[f32; H2]) -> f32 {
+    for x in h.iter_mut() {
+        *x = x.max(0.0);
+    }
+    dot(h, out)
 }
 
 fn softmax(mut z: [f32; MAXP]) -> [f32; MAXP] {
@@ -117,11 +199,12 @@ impl Net {
         for x in &mut w[W3..] {
             *x = rng.normal() * 0.05;
         }
-        let mut net = Net { w, gap: vec![], styles: [1.0 / (STYLES * STYLES) as f32; STYLES * STYLES], games: 0, rules: 0 };
+        let mut net = Net { w, gap: vec![], back: vec![0.0; 2 * H1 * H2], stamp: 0, styles: [1.0 / (STYLES * STYLES) as f32; STYLES * STYLES], games: 0, rules: 0 };
         net.refresh();
         net
     }
 
+    #[inline(never)]
     fn first(&self, a: &Active) -> [f32; H1] {
         let mut h = [0.0; H1];
         mix(&mut h, a.n, &self.w[..W2], |k| (a.at[k] as usize, a.val[k]));
@@ -131,41 +214,88 @@ impl Net {
         h
     }
 
-    /// Same answer as `forward`, without keeping what backprop needs.
-    /// own*h + rest*(sum - h) is (own - rest)*h + rest*sum, so the second
-    /// term is shared by the whole table.
-    pub fn predict(&self, f: &Features) -> [f32; MAXP] {
-        let mut h1 = [[0.0f32; H1]; MAXP];
-        let mut sum = [0.0f32; H1];
-        for i in 0..MAXP {
-            if f.alive[i] {
-                h1[i] = self.first(&f.of[i]);
-                for k in 0..H1 {
-                    sum[k] += h1[i][k];
-                }
-            }
-        }
-        let mut base: [f32; H2] = self.w[B2..W3].try_into().unwrap();
-        mix(&mut base, H1, &self.w[W2 + H1 * H2..B2], |k| (k, sum[k]));
-        let out: &[f32; H2] = self.w[W3..].try_into().unwrap();
-        let mut z = [f32::NEG_INFINITY; MAXP];
-        for i in 0..MAXP {
-            if f.alive[i] {
-                let (at, n) = nonzero(&h1[i]);
-                let mut h2 = base;
-                mix(&mut h2, n, &self.gap, |k| (at[k] as usize, h1[i][at[k] as usize]));
-                z[i] = dot(&h2.map(|x| x.max(0.0)), out);
-            }
-        }
-        softmax(z)
+    fn row(&self, at: usize) -> &[f32] {
+        &self.w[at * H1..(at + 1) * H1]
     }
 
-    /// Call after changing weights, before `predict`.
+    /// Win odds for every seat. Same answer as `forward` on the same position.
+    pub fn odds(&self, r: &Rules, s: &State, m: &mut Memory) -> [f32; MAXP] {
+        let of = (self.stamp, r.id, r.board.as_ptr() as usize);
+        if m.of != of {
+            *m = Memory { of, ..Memory::default() };
+        }
+        let key = s.key();
+        let slot = key as usize % SEEN;
+        if m.seen[slot].0 == key {
+            return m.seen[slot].1;
+        }
+        let new = m.board.update(r, s);
+        if new != 0 {
+            // Players who had something there, or do now.
+            let mut stale = 0u8;
+            for g in (0..GROUPS).filter(|g| new >> g & 1 == 1) {
+                let sums = &mut m.groups[g];
+                stale |= m.holds[g];
+                let mut holds = 0;
+                group_facts(r, s, g, |p, at| {
+                    if holds >> p & 1 == 0 {
+                        holds |= 1 << p;
+                        sums[p] = [0.0; H1];
+                    }
+                    add(&mut sums[p], self.row(at));
+                });
+                m.holds[g] = holds;
+                stale |= holds;
+            }
+            for p in (0..MAXP).filter(|p| stale >> p & 1 == 1) {
+                let mut sum = [0.0; H1];
+                for g in (0..GROUPS).filter(|&g| m.holds[g] >> p & 1 == 1) {
+                    add(&mut sum, &m.groups[g][p]);
+                }
+                m.sums[p] = sum;
+            }
+        }
+        let mut x = [[0.0; SCALARS]; MAXP];
+        numbers(r, s, &m.board, &mut x);
+        let extra = extras(r, s, &m.board);
+        let mut h1 = [[0.0f32; H1]; MAXP];
+        let mut sum = [0.0f32; H1];
+        for p in s.players() {
+            let mut h = layer(&m.sums[p], &x[p], &self.w[..SCALARS * H1]);
+            add(&mut h, self.row(place(s, p)));
+            if let Some(e) = &extra {
+                h = layer::<EXTRA, H1>(&h, &e[p], &self.w[OTHER * H1..(OTHER + EXTRA) * H1]);
+            }
+            h1[p] = h.map(|x| x.max(0.0));
+            add(&mut sum, &h1[p]);
+        }
+        // own*h + rest*(sum - h) is (own - rest)*h + rest*sum, so the second
+        // term is shared by the whole table.
+        let base = layer(self.w[B2..W3].try_into().unwrap(), &sum, &self.w[W2 + H1 * H2..B2]);
+        let out: &[f32; H2] = self.w[W3..].try_into().unwrap();
+        let mut z = [f32::NEG_INFINITY; MAXP];
+        for p in s.players() {
+            z[p] = relu_dot(&mut layer(&base, &h1[p], &self.gap), out);
+        }
+        m.seen[slot] = (key, softmax(z));
+        m.seen[slot].1
+    }
+
+    /// Call after changing weights, before `odds` or learning.
     pub fn refresh(&mut self) {
         let own = &self.w[W2..W2 + H1 * H2];
         let rest = &self.w[W2 + H1 * H2..B2];
+        static STAMP: AtomicU64 = AtomicU64::new(1);
+        self.stamp = STAMP.fetch_add(1, Ordering::Relaxed);
         self.gap.clear();
         self.gap.extend(own.iter().zip(rest).map(|(a, b)| a - b));
+        for (w, out) in [&self.gap[..], rest].into_iter().zip(self.back.chunks_exact_mut(H1 * H2)) {
+            for (k, row) in w.chunks_exact(H2).enumerate() {
+                for (j, x) in row.iter().enumerate() {
+                    out[j * H1 + k] = *x;
+                }
+            }
+        }
     }
 
     pub fn forward(&self, f: &Features) -> Cache {
@@ -221,16 +351,13 @@ impl Net {
         }
         let rest = &self.w[W2 + H1 * H2..B2];
         let out: &[f32; H2] = self.w[W3..].try_into().unwrap();
-        let mut base: [f32; H2] = self.w[B2..W3].try_into().unwrap();
-        mix(&mut base, H1, rest, |k| (k, sum[k]));
+        let base = layer(self.w[B2..W3].try_into().unwrap(), &sum, rest);
         let mut h2 = [base; MAXP];
         let mut z = [f32::NEG_INFINITY; MAXP];
         for i in 0..MAXP {
             if f.alive[i] {
-                let (at, n) = nonzero(&h1[i]);
-                mix(&mut h2[i], n, &self.gap, |k| (at[k] as usize, h1[i][at[k] as usize]));
-                h2[i] = h2[i].map(|x| x.max(0.0));
-                z[i] = dot(&h2[i], out);
+                h2[i] = layer(&base, &h1[i], &self.gap);
+                z[i] = relu_dot(&mut h2[i], out);
             }
         }
         let p = softmax(z);
@@ -256,40 +383,18 @@ impl Net {
         }
         let (first, second) = grad.split_at_mut(W2);
         let (own_g, rest_g) = second[..2 * H1 * H2].split_at_mut(H1 * H2);
-        let mut shared = [0.0f32; H1];
-        for k in 0..H1 {
-            let at = k * H2..(k + 1) * H2;
-            shared[k] = dot(rest[at.clone()].try_into().unwrap(), &all);
-            let g: &mut [f32; H2] = (&mut rest_g[at]).try_into().unwrap();
-            for j in 0..H2 {
-                g[j] = all[j].mul_add(sum[k], g[j]);
-            }
-        }
+        // How much each first layer sum matters. Same as rows times d2, but flipped
+        // weights let it run as a normal layer.
+        let shared = layer(&[0.0; H1], &all, &self.back[H1 * H2..]);
+        outer(rest_g, &sum, &all);
         for i in 0..MAXP {
             if !f.alive[i] {
                 continue;
             }
-            let mut d1 = [0.0f32; H1];
-            for k in 0..H1 {
-                let x = h1[i][k];
-                if x > 0.0 {
-                    let at = k * H2..(k + 1) * H2;
-                    d1[k] = shared[k] + dot(self.gap[at.clone()].try_into().unwrap(), &d2[i]);
-                    let g: &mut [f32; H2] = (&mut own_g[at]).try_into().unwrap();
-                    for j in 0..H2 {
-                        g[j] = d2[i][j].mul_add(x, g[j]);
-                    }
-                }
-            }
-            let a = &f.of[i];
-            for k in 0..a.n {
-                let at = a.at[k] as usize * H1;
-                let g: &mut [f32; H1] = (&mut first[at..at + H1]).try_into().unwrap();
-                let v = a.val[k];
-                for j in 0..H1 {
-                    g[j] = d1[j].mul_add(v, g[j]);
-                }
-            }
+            outer(own_g, &h1[i], &d2[i]);
+            let all = layer(&shared, &d2[i], &self.back[..H1 * H2]);
+            let d1 = std::array::from_fn(|k| if h1[i][k] > 0.0 { all[k] } else { 0.0 });
+            spread_rows(first, &f.of[i], &d1);
         }
         loss
     }

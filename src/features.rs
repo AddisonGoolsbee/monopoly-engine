@@ -2,7 +2,7 @@ use crate::rules::{GROUPS, Rules, SPACES};
 use crate::state::{MAXP, NONE, State};
 use crate::variant::Totals;
 
-const SCALARS: usize = 28;
+pub const SCALARS: usize = 28;
 const POS: usize = SCALARS;
 const OWN: usize = POS + SPACES;
 const MORT: usize = OWN + SPACES;
@@ -10,7 +10,7 @@ const LEVEL: usize = MORT + SPACES;
 const GROUP: usize = LEVEL + SPACES * 5;
 const PER_GROUP: usize = 7;
 /// Room for a variant's own facts. Zero in a normal game.
-const OTHER: usize = GROUP + GROUPS * PER_GROUP;
+pub const OTHER: usize = GROUP + GROUPS * PER_GROUP;
 pub const EXTRA: usize = 10;
 pub const INPUTS: usize = OTHER + EXTRA;
 const MAX_ACTIVE: usize = 256;
@@ -48,165 +48,310 @@ impl Default for Features {
     }
 }
 
-const TWO_DICE: [f32; 13] = {
-    let mut p = [0.0; 13];
-    let mut i = 2;
-    while i <= 12 {
-        p[i] = (6 - if i > 7 { i - 7 } else { 7 - i }) as f32 / 36.0;
+/// Spaces one roll can reach, from 2 ahead to 12, and one more to fill a vector.
+const REACH: usize = 12;
+/// Odds of rolling 2 to 12, then a zero.
+const ROLL: [f32; REACH] = {
+    let mut p = [0.0; REACH];
+    let mut i = 0;
+    while i < 11 {
+        p[i] = (6 - if i > 5 { i - 5 } else { 5 - i }) as f32 / 36.0;
         i += 1;
     }
     p
 };
+/// The board with its start repeated, so a roll never has to wrap around.
+const LOOP: usize = SPACES + REACH + 2;
 
-/// Only facts read off the board and the rules: no opinion on what is good.
-/// Rents and landing odds come from the rules, so they follow a rule change.
-pub fn extract(r: &Rules, s: &State, f: &mut Features) {
-    f.alive = s.alive;
-    for a in &mut f.of {
-        a.n = 0;
+/// Everything that only depends on who has which deeds and houses, by group.
+/// Most positions a player thinks about change one or two groups, so the rest
+/// is kept from the last one.
+#[derive(Clone)]
+pub struct Board {
+    owner: [u8; SPACES],
+    level: [u8; SPACES],
+    mort: [u8; SPACES],
+    parts: [Part; GROUPS],
+    rent: [f32; LOOP],
+    owns: [i32; LOOP],
+    /// All the parts added up.
+    all: Part,
+}
+
+/// Totals by player. Whole numbers, so swapping a group's old share for its new
+/// one never drifts. Two spare seats fill the vectors.
+#[derive(Clone, Copy, Default)]
+struct Part {
+    /// Expected rent from one roll, in `CENTS`.
+    income: [i32; 8],
+    deeds: [i32; 8],
+    raise: [i32; 8],
+    worth: [i32; 8],
+    free: i32,
+}
+const CENTS: f32 = 65536.0;
+
+impl Part {
+    fn swap(&mut self, old: &Part, new: &Part) {
+        let f = |a: &mut [i32; 8], b: &[i32; 8], c: &[i32; 8]| *a = std::array::from_fn(|p| a[p] - b[p] + c[p]);
+        f(&mut self.income, &old.income, &new.income);
+        f(&mut self.deeds, &old.deeds, &new.deeds);
+        f(&mut self.raise, &old.raise, &new.raise);
+        f(&mut self.worth, &old.worth, &new.worth);
+        self.free += new.free - old.free;
     }
-    let n = s.np as usize;
-    let mut rent = [0i32; SPACES];
-    let mut income = [0f32; MAXP];
-    let mut deeds = [0f32; MAXP];
-    let mut raise = [0i32; MAXP];
-    let mut worth = [0i32; MAXP];
-    let mut held = [[0u8; GROUPS]; MAXP];
-    let mut free = [0u8; GROUPS];
-    let mut left = 0.0;
-    for &sp in &r.deeds {
-        let g = r.board[sp].group;
-        match s.owner[sp] {
-            NONE => {
-                free[g] += 1;
-                left += 1.0;
-            }
-            o => held[o as usize][g] += 1,
+}
+
+/// Which spaces differ, one bit each.
+fn changed(a: &[u8; SPACES], b: &[u8; SPACES]) -> u64 {
+    let mut m = 0;
+    for (i, (a, b)) in a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0).enumerate() {
+        let mut x = u64::from_le_bytes(*a) ^ u64::from_le_bytes(*b);
+        while x != 0 {
+            let k = x.trailing_zeros() / 8;
+            m |= 1 << (i * 8 + k as usize);
+            x &= !(0xFF << (k * 8));
         }
     }
-    for &sp in &r.deeds {
-        let x = &mut rent[sp];
-        let o = s.owner[sp];
-        if o == NONE {
+    m
+}
+
+impl Default for Board {
+    /// Matches no real position, so the first `update` does every group.
+    fn default() -> Self {
+        Board { owner: [NONE - 1; SPACES], level: [0; SPACES], mort: [0; SPACES], parts: [Part::default(); GROUPS], rent: [0.0; LOOP], owns: [-1; LOOP], all: Part::default() }
+    }
+}
+
+impl Board {
+    /// Catches up with `s`. Returns the groups that changed, one bit each.
+    pub fn update(&mut self, r: &Rules, s: &State) -> u32 {
+        let mort = s.mort.map(|x| x as u8);
+        let mut spaces = changed(&self.owner, &s.owner) | changed(&self.level, &s.level) | changed(&self.mort, &mort);
+        if spaces == 0 {
+            return 0;
+        }
+        (self.owner, self.level, self.mort) = (s.owner, s.level, mort);
+        let mut groups = 0u32;
+        while spaces != 0 {
+            let sp = spaces.trailing_zeros() as usize;
+            spaces &= spaces - 1;
+            if r.board[sp].ownable() {
+                groups |= 1 << r.board[sp].group;
+            }
+        }
+        for g in (0..r.groups.len()).filter(|g| groups >> g & 1 == 1) {
+            let new = self.part(r, s, g);
+            self.all.swap(&self.parts[g], &new);
+            self.parts[g] = new;
+        }
+        groups
+    }
+
+    fn part(&mut self, r: &Rules, s: &State, g: usize) -> Part {
+        let mut x = Part::default();
+        for &sp in &r.groups[g] {
+            let o = s.owner[sp] as usize;
+            let mut due = 0.0;
+            if o < MAXP {
+                let b = &r.board[sp];
+                let level = s.level[sp] as i32;
+                due = s.rent_with(r, sp, 7, s.in_group(r, o, g)) as f32;
+                x.income[o] += (due * r.landing[sp] * CENTS) as i32;
+                x.deeds[o] += 1;
+                x.raise[o] += level * b.house / 2 + if s.mort[sp] { 0 } else { b.mortgage };
+                x.worth[o] += b.price + level * b.house;
+            } else {
+                x.free += 1;
+            }
+            for at in [sp, sp + SPACES] {
+                if at < LOOP {
+                    self.rent[at] = due;
+                    self.owns[at] = if o < MAXP { o as i32 } else { -1 };
+                }
+            }
+        }
+        x
+    }
+}
+
+/// The inputs a group turns on, as (player, input).
+pub fn group_facts(r: &Rules, s: &State, g: usize, mut on: impl FnMut(usize, usize)) {
+    let mut held = [0usize; MAXP];
+    let mut free = false;
+    for &sp in &r.groups[g] {
+        let o = s.owner[sp] as usize;
+        if o >= MAXP {
+            free = true;
             continue;
         }
-        let o = o as usize;
-        let b = &r.board[sp];
-        *x = s.rent_with(r, sp, 7, held[o][b.group] as usize);
-        income[o] += *x as f32 * r.landing[sp];
-        deeds[o] += 1.0;
-        raise[o] += s.level[sp] as i32 * b.house / 2 + if s.mort[sp] { 0 } else { b.mortgage };
-        worth[o] += b.price + s.level[sp] as i32 * b.house;
+        held[o] += 1;
+        on(o, if s.mort[sp] { MORT } else { OWN } + sp);
+        for l in 0..s.level[sp] as usize {
+            on(o, LEVEL + sp * 5 + l);
+        }
     }
-    for p in s.players() {
-        worth[p] += s.cash[p];
+    for (p, &mine) in held.iter().enumerate() {
+        if mine > 0 {
+            let at = GROUP + g * PER_GROUP;
+            on(p, at + mine.min(4) - 1);
+            on(p, at + if mine == r.groups[g].len() { 4 } else if !free { 5 } else { 6 });
+        }
     }
-    let alive = s.players().count() as f32;
-    let total: f32 = income.iter().sum();
+}
+
+/// Where a player is, as an input.
+pub fn place(s: &State, p: usize) -> usize {
+    POS + s.pos[p] as usize
+}
+
+#[inline(always)]
+fn total(x: [f32; REACH]) -> f32 {
+    let x = x.as_chunks::<4>().0;
+    let s: [f32; 4] = std::array::from_fn(|j| x[0][j] + x[1][j] + x[2][j]);
+    (s[0] + s[1]) + (s[2] + s[3])
+}
+
+/// The rent in reach for one player, and the odds of not covering it: from
+/// cash, and from cash plus all they could raise.
+#[inline(never)]
+fn danger(rent: &[f32; REACH], owner: &[i32; REACH], p: i32, cash: f32, most: f32) -> (f32, f32, f32) {
+    let r: [f32; REACH] = std::array::from_fn(|i| if owner[i] == p { 0.0 } else { rent[i] });
+    let worst = r[..REACH - 1].iter().fold(0.0, |a, &b| if b > a { b } else { a });
+    if worst <= cash {
+        return (worst, 0.0, 0.0);
+    }
+    (worst, total(std::array::from_fn(|i| if r[i] > cash { ROLL[i] } else { 0.0 })), total(std::array::from_fn(|i| if r[i] > most { ROLL[i] } else { 0.0 })))
+}
+
+/// Rent `q` can expect from one player's next roll.
+#[inline(never)]
+fn expected(rent: &[f32; REACH], owner: &[i32; REACH], q: i32) -> f32 {
+    total(std::array::from_fn(|i| if owner[i] == q { ROLL[i] * rent[i] } else { 0.0 }))
+}
+
+/// The rest of what the net sees about each player: numbers, not yes or no.
+/// Only facts read off the board and the rules, with no opinion on what is good.
+/// Rents and landing odds come from the rules, so they follow a rule change.
+pub fn numbers(r: &Rules, s: &State, b: &Board, out: &mut [[f32; SCALARS]; MAXP]) {
+    let n = s.np as usize;
+    let all = &b.all;
+    let mut worth = s.cash;
+    for p in 0..MAXP {
+        worth[p] += all.worth[p];
+    }
+    let mut unpaid = None;
+    for p in s.players().filter(|&p| !r.variant.collects(s, p)) {
+        for (x, &o) in unpaid.get_or_insert(b.rent).iter_mut().zip(&b.owns) {
+            if o == p as i32 {
+                *x = 0.0;
+            }
+        }
+    }
+    let rent = unpaid.as_ref().unwrap_or(&b.rent);
+    let mut who = [0; MAXP];
+    let mut count = 0;
+    let mut income = 0;
     let mut lead = (0, 0, 0);
     for p in s.players() {
+        who[count] = p;
+        count += 1;
+        income += all.income[p];
         if worth[p] > lead.1 {
             lead = (p, worth[p], lead.1);
         } else {
             lead.2 = lead.2.max(worth[p]);
         }
     }
-    let mut owed = [[0f32; MAXP]; MAXP];
-    let mut collects = [true; MAXP];
-    for p in s.players() {
-        collects[p] = r.variant.collects(s, p);
-    }
-    for p in s.players() {
-        let (mut exp, mut worst, mut short, mut bust) = (0.0, 0, 0.0, 0.0);
-        let mut pot = 0.0;
+    let who = &who[..count];
+    let time = (s.rolls as f32 * (1.0 / 600.0)).min(1.5);
+    let left = all.free as f32 * (1.0 / 28.0);
+    let pot = s.pot as f32;
+    let mut due = [0f32; MAXP];
+    for &p in who {
+        let at = s.pos[p] as usize + 2;
+        let near: &[f32; REACH] = rent[at..at + REACH].try_into().unwrap();
+        let owns: &[i32; REACH] = b.owns[at..at + REACH].try_into().unwrap();
         let leave = if s.jail[p] > 0 { 1.0 / 6.0 } else { 1.0 };
-        let to_parking = (r.parking + SPACES - s.pos[p] as usize) % SPACES;
-        if to_parking <= 12 {
-            pot = TWO_DICE[to_parking] * leave * s.pot as f32 / 50.0;
-        }
-        for d in 2..=12 {
-            let mut sp = s.pos[p] as usize + d;
-            if sp >= SPACES {
-                sp -= SPACES;
-            }
-            let o = s.owner[sp];
-            if rent[sp] == 0 || o as usize == p || !collects[o as usize] {
-                continue;
-            }
-            let odds = TWO_DICE[d] * leave;
-            exp += odds * rent[sp] as f32;
-            owed[p][o as usize] += odds * rent[sp] as f32;
-            worst = worst.max(rent[sp]);
-            if rent[sp] > s.cash[p] {
-                short += odds;
-            }
-            if rent[sp] > s.cash[p] + raise[p] {
-                bust += odds;
+        let mut owes = 0.0;
+        for &q in who {
+            if q != p {
+                let x = expected(near, owns, q as i32) * leave;
+                owes += x;
+                due[q] += x;
             }
         }
-        let a = &mut f.of[p];
         let cash = s.cash[p] as f32;
+        let (worst, short, bust) = danger(near, owns, p as i32, cash, (s.cash[p] + all.raise[p]) as f32);
+        let to_parking = (r.parking + 2 * SPACES - at) % SPACES;
         let best_other = if p == lead.0 { lead.2 } else { lead.1 };
-        let rivals = total - income[p];
-        a.push(0, 1.0);
-        a.push(1, (cash / 1000.0).min(6.0));
-        a.push(2, (cash / 100.0).min(1.0));
-        a.push(3, (cash / 300.0).min(1.0));
-        a.push(4, (cash / 800.0).min(1.0));
-        a.push(5, pot);
-        a.push(6, (s.rolls as f32 / 600.0).min(1.5));
-        a.push(7, worth[p] as f32 / 3000.0);
-        a.push(8, raise[p] as f32 / 1500.0);
-        a.push(9, (worth[p] - best_other) as f32 / 2000.0);
-        a.push(10, exp / 150.0);
-        a.push(11, worst as f32 / 1000.0);
-        a.push(12, short);
-        a.push(13, bust * 3.0);
-        a.push(14, income[p] * (alive - 1.0) / 100.0);
-        a.push(15, rivals / 100.0);
-        a.push(16, deeds[p] / 8.0);
-        a.push(17, left / 28.0);
-        a.push(18, (s.jail[p] > 0) as u8 as f32);
-        a.push(19, s.jail[p] as f32 / 3.0);
-        a.push(20, s.jail_cards.iter().filter(|&&c| c == p as u8).count() as f32);
-        a.push(21, s.pot as f32 / 500.0);
-        a.push(22 + ((p + n - s.next as usize) % n).min(4), 1.0);
-        a.push(POS + s.pos[p] as usize, 1.0);
-        for g in 0..r.groups.len() {
-            let mine = held[p][g] as usize;
-            if mine > 0 {
-                let at = GROUP + g * PER_GROUP;
-                a.push(at + mine.min(4) - 1, 1.0);
-                if mine == r.groups[g].len() {
-                    a.push(at + 4, 1.0);
-                } else if free[g] == 0 {
-                    a.push(at + 5, 1.0);
-                } else {
-                    a.push(at + 6, 1.0);
-                }
-            }
-        }
+        let turn = (p + n - s.next as usize) % n;
+        let mine = all.income[p] as f32 * (1.0 / CENTS / 100.0);
+        out[p] = [
+            1.0,
+            (cash * (1.0 / 1000.0)).min(6.0),
+            (cash * (1.0 / 100.0)).min(1.0),
+            (cash * (1.0 / 300.0)).min(1.0),
+            (cash * (1.0 / 800.0)).min(1.0),
+            if to_parking < REACH { ROLL[to_parking] * leave * pot * (1.0 / 50.0) } else { 0.0 },
+            time,
+            worth[p] as f32 * (1.0 / 3000.0),
+            all.raise[p] as f32 * (1.0 / 1500.0),
+            (worth[p] - best_other) as f32 * (1.0 / 2000.0),
+            owes * (1.0 / 150.0),
+            worst * (1.0 / 1000.0),
+            short * leave,
+            bust * leave * 3.0,
+            mine * (count as f32 - 1.0),
+            (income - all.income[p]) as f32 * (1.0 / CENTS / 100.0),
+            all.deeds[p] as f32 * (1.0 / 8.0),
+            left,
+            (s.jail[p] > 0) as u8 as f32,
+            s.jail[p] as f32 * (1.0 / 3.0),
+            ((s.jail_cards[0] == p as u8) as u8 + (s.jail_cards[1] == p as u8) as u8) as f32,
+            pot * (1.0 / 500.0),
+            (turn == 0) as u8 as f32,
+            (turn == 1) as u8 as f32,
+            (turn == 2) as u8 as f32,
+            (turn == 3) as u8 as f32,
+            (turn >= 4) as u8 as f32,
+            0.0,
+        ];
     }
-    for &sp in &r.deeds {
-        if s.owner[sp] == NONE {
-            continue;
-        }
-        let a = &mut f.of[s.owner[sp] as usize];
-        a.push(if s.mort[sp] { MORT } else { OWN } + sp, 1.0);
-        for l in 0..s.level[sp] as usize {
-            a.push(LEVEL + sp * 5 + l, 1.0);
-        }
+    for &p in who {
+        out[p][27] = due[p] * (1.0 / 150.0);
     }
-    let mut extra = [[0.0; EXTRA]; MAXP];
-    if r.variant.facts(r, s, &Totals { worth, raise }, &mut extra) {
-        for p in s.players() {
-            for (i, x) in extra[p].into_iter().enumerate() {
-                f.of[p].push(OTHER + i, x);
-            }
-        }
+}
+
+/// A variant's own facts, if it has any.
+pub fn extras(r: &Rules, s: &State, b: &Board) -> Option<[[f32; EXTRA]; MAXP]> {
+    let mut out = [[0.0; EXTRA]; MAXP];
+    let worth = std::array::from_fn(|p| s.cash[p] + b.all.worth[p]);
+    r.variant.facts(r, s, &Totals { worth, raise: std::array::from_fn(|p| b.all.raise[p]) }, &mut out).then_some(out)
+}
+
+/// Every input that isn't zero, for learning.
+pub fn extract(r: &Rules, s: &State, f: &mut Features) {
+    f.alive = s.alive;
+    for a in &mut f.of {
+        a.n = 0;
     }
+    let mut b = Board::default();
+    b.update(r, s);
+    for g in 0..r.groups.len() {
+        group_facts(r, s, g, |p, at| f.of[p].push(at, 1.0));
+    }
+    let mut x = [[0.0; SCALARS]; MAXP];
+    numbers(r, s, &b, &mut x);
+    let extra = extras(r, s, &b);
     for p in s.players() {
-        let due: f32 = s.players().map(|q| owed[q][p]).sum();
-        f.of[p].push(27, due / 150.0);
+        let a = &mut f.of[p];
+        for (i, &x) in x[p].iter().enumerate() {
+            a.push(i, x);
+        }
+        a.push(place(s, p), 1.0);
+        for (i, &x) in extra.iter().flat_map(|e| e[p].iter().enumerate()) {
+            a.push(OTHER + i, x);
+        }
     }
 }
