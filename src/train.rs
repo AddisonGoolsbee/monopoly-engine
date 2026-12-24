@@ -50,6 +50,12 @@ pub struct Opts {
     pub explore: f32,
     /// `PATIENCE`, unless testing another.
     pub patience: f32,
+    /// Take the luck of the dice out of what games teach.
+    pub luck: bool,
+    /// Nets that show up as an opponent in some of the games.
+    pub rivals: Vec<Arc<Net>>,
+    /// Games to train for, instead of minutes.
+    pub total: Option<usize>,
     pub seed: u64,
     pub out: String,
     /// Table sizes to mix, one game each in turn.
@@ -59,9 +65,17 @@ pub struct Opts {
     pub passes: f32,
 }
 
+impl Default for Opts {
+    fn default() -> Self {
+        Opts { minutes: 10.0, threads: 1, games: 512, lr: 0.001, lambda: 0.8, explore: 0.01, patience: PATIENCE, luck: false, rivals: vec![], total: None, seed: 1, out: String::new(), tables: vec![2, 3, 4, 5], keep: 0.4, passes: 2.0 }
+    }
+}
+
 pub(crate) struct Sample {
     pub s: State,
     pub y: [f32; MAXP],
+    /// The one seat whose odds matter, if not everyone's.
+    pub only: Option<usize>,
 }
 
 pub(crate) struct Played {
@@ -72,10 +86,20 @@ pub(crate) struct Played {
     offers: u32,
     deals: u32,
     draw: bool,
+    /// Everyone's share of the win.
+    pub won: [f32; MAXP],
 }
 
 pub(crate) fn self_play(r: &Rules, net: &Arc<Net>, old: &[Arc<Net>], o: &Opts, lambda: f32, explore: f32, seed: u64) -> Played {
     let mut rng = Rng::new(seed);
+    if !o.rivals.is_empty() && rng.unit() < 0.4 {
+        let me = rng.below(r.players);
+        let rival = o.rivals[rng.below(o.rivals.len())].against(me, net);
+        let agents = (0..r.players)
+            .map(|p| Agent::new(Brain::Net(if p == me { rival.clone() } else { net.clone() }), p, if p == me { 0.0 } else { explore }, Rng::new(rng.next())))
+            .collect();
+        return learn_from(r, net, agents, !(1 << me), None, o, lambda, rng);
+    }
     let guest = (!old.is_empty() && rng.unit() < 0.2).then(|| (rng.below(r.players), old[rng.below(old.len())].clone()));
     let agents = (0..r.players)
         .map(|p| {
@@ -86,13 +110,26 @@ pub(crate) fn self_play(r: &Rules, net: &Arc<Net>, old: &[Arc<Net>], o: &Opts, l
             Agent::new(Brain::Net(brain), p, explore, Rng::new(rng.next()))
         })
         .collect();
+    let learns = guest.map_or(u8::MAX, |x: (usize, Arc<Net>)| !(1 << x.0));
+    learn_from(r, net, agents, learns, None, o, lambda, rng)
+}
+
+/// Plays one game and grades it with `net`. `learns` has a bit for every seat
+/// whose haggling counts.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn learn_from(r: &Rules, net: &Arc<Net>, agents: Vec<Agent>, learns: u8, only: Option<usize>, o: &Opts, lambda: f32, mut rng: Rng) -> Played {
     let mut g = Game::new(r, agents, Rng::new(rng.next()));
     g.trail = Some(vec![]);
     g.book.effort = QUICK;
+    g.luck = o.luck.then(|| (net.clone(), [0.0; MAXP]));
     g.play();
     let trail = g.trail.take().unwrap();
+    let end = g.luck.as_ref().map_or([0.0; MAXP], |x| x.1);
     // Cut short is not a tie. Learn from what the net makes of the position.
-    let last = if g.s.winner == DRAW { value(net, r, &State { winner: NONE, ..g.s }) } else { outcome(&g.s) };
+    let won = if g.s.winner == DRAW { value(net, r, &State { winner: NONE, ..g.s }) } else { outcome(&g.s) };
+    // Everything below is odds less the luck so far, so the dice don't count.
+    let fair = |v: [f32; MAXP], luck: &[f32; MAXP]| -> [f32; MAXP] { std::array::from_fn(|i| v[i] - luck[i]) };
+    let last = fair(won, &end);
     let mut y = last;
     let mut samples: Vec<Sample> = Vec::with_capacity(trail.len());
     let mut ahead = last;
@@ -101,28 +138,28 @@ pub(crate) fn self_play(r: &Rules, net: &Arc<Net>, old: &[Arc<Net>], o: &Opts, l
     let mut then = vec![last; trail.len() + 1];
     for (at, s) in trail.into_iter().enumerate().rev() {
         then[at] = std::array::from_fn(|i| ahead[i] + o.patience * (then[at + 1][i] - ahead[i]));
-
         for i in 0..MAXP {
             y[i] = (1.0 - lambda) * ahead[i] + lambda * y[i];
         }
-        ahead = value(net, r, &s);
+        let luck = &g.lucks[at];
+        ahead = fair(value(net, r, &s), luck);
         if rng.unit() < o.keep {
-            samples.push(Sample { s, y });
+            samples.push(Sample { s, y: std::array::from_fn(|i| y[i] + luck[i]), only });
         }
     }
     let mut said = vec![];
-    for a in g.agents.iter_mut().filter(|a| guest.as_ref().is_none_or(|x| x.0 != a.me)) {
+    for a in g.agents.iter_mut().filter(|a| learns >> a.me & 1 == 1) {
         // The position they spoke in is the one before `at`.
-        said.extend(a.said.drain(..).map(|x| Said { grade: then[x.at - 1][a.me] - x.before, ..x }));
+        said.extend(a.said.drain(..).map(|x| Said { grade: then[x.at - 1][a.me] + x.luck - x.before, ..x }));
     }
-    Played { samples, said, rolls: g.s.rolls, offers: g.tally.offers, deals: g.tally.deals, draw: g.s.winner == DRAW }
+    Played { samples, said, rolls: g.s.rolls, offers: g.tally.offers, deals: g.tally.deals, draw: g.s.winner == DRAW, won: last }
 }
 
 /// Samples a thread takes at a time. Small, so slow cores don't hold up the rest.
 const CHUNK: usize = 32;
 
 /// Runs `steps` updates on random batches from `pool`. Returns the mean loss.
-fn learn(r: &Rules, net: &mut Net, avg: &mut Net, adam: &mut Adam, pool: &[Sample], rng: &mut Rng, steps: usize, threads: usize, lr: f32) -> f32 {
+pub(crate) fn learn(r: &Rules, net: &mut Net, avg: &mut Net, adam: &mut Adam, pool: &[Sample], rng: &mut Rng, steps: usize, threads: usize, lr: f32) -> f32 {
     let size = 1024;
     let picks: Vec<u32> = (0..steps * size).map(|_| rng.below(pool.len()) as u32).collect();
     let shared = RwLock::new(net);
@@ -143,7 +180,7 @@ fn learn(r: &Rules, net: &mut Net, avg: &mut Net, adam: &mut Adam, pool: &[Sampl
             for &i in &batch[at..at + CHUNK] {
                 let x = &pool[i as usize];
                 extract(r, &x.s, &mut f);
-                *loss += w.backward(&f, &x.y, g);
+                *loss += w.backward(&f, &x.y, x.only, g);
             }
         }
     };
@@ -211,6 +248,7 @@ pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
     let mut adam = Adam::new(PARAMS);
     let mut talk = Adam::new(WEIGHTS);
     let mut said: Vec<Said> = vec![];
+    let before = net.games;
     let mut look = Look::default();
     let mut looked = 0.0;
     // The average of recent weights plays. It's steadier than the latest ones.
@@ -225,10 +263,10 @@ pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
     let begin = Instant::now();
     let mut report = 0.0;
     let mut iter = 0;
-    println!("{:>6} {:>9} {:>7} {:>6} {:>6} {:>5} {:>7} {:>6} {:>6} {:>5} {:<5} {:>5} {:>7} {:>5}  (fair {:.0}%)", "min", "games", "games/s", "loss", "rolls", "cut%", "offers", "deals", "opens", "asks", "", "takes", "counters", "walks", 100.0 / r.players as f32);
+    Look::head();
     loop {
         let t = begin.elapsed().as_secs_f32() / 60.0;
-        let done = (t / o.minutes).min(1.0);
+        let done = o.total.map_or(t / o.minutes, |n| (net.games - before) as f32 / n as f32).min(1.0);
         if t >= report || done >= 1.0 {
             let now = Arc::new(avg.clone());
             let brain = Brain::Net(now.clone());
@@ -274,7 +312,7 @@ pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
         }
         let steps = ((fresh as f32 * o.passes) as usize / 1024).max(1);
         let clock = Instant::now();
-        let loss = learn(r, &mut net, &mut avg, &mut adam, &pool, &mut rng, steps, o.threads, o.lr * (0.05 + 0.95 * anneal));
+        let loss = if o.lr > 0.0 { learn(r, &mut net, &mut avg, &mut adam, &pool, &mut rng, steps, o.threads, o.lr * (0.05 + 0.95 * anneal)) } else { 0.0 };
         let study = clock.elapsed().as_secs_f32();
         net.refresh();
         avg.refresh();
@@ -306,22 +344,26 @@ pub(crate) fn learn_haggling(h: &mut Haggler, adam: &mut Adam, said: &mut Vec<Sa
 
 /// What players said since the last look, and how the games went.
 #[derive(Default)]
-struct Look {
+pub(crate) struct Look {
     games: f32,
     rolls: f32,
     offers: f32,
     deals: f32,
     cut: f32,
-    loss: f32,
-    rounds: f32,
-    secs: f32,
+    pub loss: f32,
+    pub rounds: f32,
+    pub secs: f32,
     asks: Vec<f32>,
     opens: f32,
     answers: [f32; 3],
 }
 
 impl Look {
-    fn add(&mut self, p: &Played) {
+    pub fn head() {
+        println!("{:>6} {:>9} {:>7} {:>6} {:>6} {:>5} {:>7} {:>6} {:>6} {:>5} {:<5} {:>5} {:>7} {:>5}", "min", "games", "games/s", "loss", "rolls", "cut%", "offers", "deals", "opens", "asks", "", "takes", "counters", "walks");
+    }
+
+    pub fn add(&mut self, p: &Played) {
         self.games += 1.0;
         self.rolls += p.rolls as f32;
         self.offers += p.offers as f32;
@@ -338,7 +380,7 @@ impl Look {
         }
     }
 
-    fn show(&self, minutes: f32, games: u64) {
+    pub fn show(&self, minutes: f32, games: u64) {
         let n = self.asks.len().max(1) as f32;
         let mean = self.asks.iter().sum::<f32>() / n;
         let sd = (self.asks.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / n).sqrt();

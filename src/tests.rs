@@ -294,7 +294,7 @@ fn gradients_match_finite_differences() {
     extract(&r, &s, &mut f);
     let y = [0.2, 0.5, 0.3, 0.0, 0.0, 0.0];
     let mut g = vec![0.0; PARAMS];
-    net.backward(&f, &y, &mut g);
+    net.backward(&f, &y, None, &mut g);
     Net::finish(&mut g);
     let mut idx: Vec<usize> = (0..PARAMS).collect();
     idx.sort_by(|a, b| g[*b].abs().total_cmp(&g[*a].abs()));
@@ -304,10 +304,10 @@ fn gradients_match_finite_differences() {
         let h = 2e-3;
         net.w[i] = w + h;
         net.refresh();
-        let up = net.backward(&f, &y, &mut junk);
+        let up = net.backward(&f, &y, None, &mut junk);
         net.w[i] = w - h;
         net.refresh();
-        let down = net.backward(&f, &y, &mut junk);
+        let down = net.backward(&f, &y, None, &mut junk);
         net.w[i] = w;
         let num = (up - down) / (2.0 * h);
         assert!((num - g[i]).abs() < 0.01 + 0.05 * g[i].abs(), "{i}: {num} vs {}", g[i]);
@@ -411,4 +411,51 @@ fn net_games_keep_the_books() {
         g.play();
         g.s.check(&r).unwrap();
     }
+}
+
+/// A copied game where the player says the same thing again has to end the same.
+#[test]
+fn copied_games_replay_exactly() {
+    let r = house();
+    let net = std::sync::Arc::new(crate::net::Net::load("models/example.bin").unwrap());
+    let mut checked = 0;
+    for seed in 0..12 {
+        let agents = (0..r.players).map(|p| Agent::new(Brain::Net(net.clone()), p, 0.0, Rng::new(seed * 10 + p as u64))).collect();
+        let mut g = Game::new(&r, agents, Rng::new(seed));
+        for _ in 0..40 {
+            let from = g.fork();
+            g.agents.iter_mut().for_each(|a| a.clock = Some(0));
+            g.step();
+            for p in 0..r.players {
+                g.agents[p].clock = None;
+                for (i, x) in std::mem::take(&mut g.agents[p].said).into_iter().enumerate() {
+                    let mut f = from.fork();
+                    f.agents[p].force = Some((from.agents[p].spoke + i, x.did));
+                    f.step();
+                    assert!(f.s == g.s);
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert!(checked > 20, "{checked}");
+}
+
+/// Taking the dice out of a result can't shift it, even going by a net that
+/// knows nothing.
+#[test]
+fn luck_averages_out() {
+    let r = house();
+    let net = std::sync::Arc::new(crate::net::Net::new(3));
+    let luck: Vec<f32> = (0..1000)
+        .map(|seed| {
+            let agents = (0..r.players).map(|p| Agent::new(Brain::Bot, p, 0.0, Rng::new(seed * 10 + p as u64))).collect();
+            let mut g = Game::new(&r, agents, Rng::new(seed));
+            g.luck = Some((net.clone(), Default::default()));
+            g.play();
+            g.luck.unwrap().1[0]
+        })
+        .collect();
+    let (mean, off) = crate::beat::mean(&luck);
+    assert!(mean.abs() < 1.8 * off, "{mean} +-{off}");
 }

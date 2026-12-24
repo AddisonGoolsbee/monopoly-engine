@@ -5,7 +5,7 @@ use crate::game::Game;
 use crate::net::Net;
 use crate::rng::Rng;
 use crate::rules::Rules;
-use crate::{report, train, view};
+use crate::{beat, regret, report, train, view};
 use std::sync::Arc;
 
 const MODEL: &str = "models/config.bin";
@@ -50,6 +50,12 @@ enum Cmd {
         /// 1 grades haggling only on who won. Lower leans on the odds along the way
         #[arg(long, default_value_t = train::PATIENCE)]
         patience: f32,
+        /// Nets to play against now and then, like ones `beat` made
+        #[arg(long, value_delimiter = ',')]
+        rivals: Vec<String>,
+        /// Train for this many games instead of by the clock
+        #[arg(long)]
+        total: Option<usize>,
         /// Table sizes to train on, all mixed together
         #[arg(long, value_delimiter = ',', default_value = "2,3,4,5", value_parser = clap::value_parser!(u8).range(2..=6))]
         tables: Vec<u8>,
@@ -63,6 +69,30 @@ enum Cmd {
         a: String,
         b: String,
         #[arg(long, default_value_t = 2000)]
+        games: usize,
+    },
+    /// How beatable a net is: trains a challenger against it, then scores that
+    Beat {
+        #[arg(default_value = MODEL)]
+        model: String,
+        /// Games the challenger trains for. More finds more, so compare nets at the same number
+        #[arg(long, default_value_t = 300_000)]
+        games: usize,
+        /// Fresh games to score it on
+        #[arg(long, default_value_t = 40_000)]
+        scored: usize,
+        #[arg(long, default_value = "runs/challenger.bin")]
+        out: String,
+        /// Score this challenger instead of training one
+        #[arg(long)]
+        with: Option<String>,
+    },
+    /// Whether players are leaving anything on the table when they haggle: plays
+    /// out every move they could have made
+    Regret {
+        #[arg(default_value = MODEL)]
+        model: String,
+        #[arg(long, default_value_t = 1000)]
         games: usize,
     },
     /// How the players behave under these rules
@@ -138,9 +168,10 @@ fn run(c: Cli, rules: impl Fn(&str) -> Result<Rules, String>, own: impl Fn(&str)
         None => load(r, path),
     };
     match c.cmd {
-        Cmd::Train { out, from, minutes, games, lr, lambda, explore, patience, tables, keep, passes } => {
+        Cmd::Train { out, from, minutes, games, lr, lambda, explore, patience, rivals, total, tables, keep, passes } => {
             let start = from.map(|f| Net::load(&f)).transpose()?;
-            let o = train::Opts { minutes, threads: c.threads, games, lr, lambda, explore, patience, seed: c.seed, out, tables: tables.iter().map(|&n| n as usize).collect(), keep, passes };
+            let rivals = rivals.iter().map(|f| Net::load(f).map(Arc::new)).collect::<Result<_, _>>()?;
+            let o = train::Opts { luck: false, rivals, total, minutes, threads: c.threads, games, lr, lambda, explore, patience, seed: c.seed, out, tables: tables.iter().map(|&n| n as usize).collect(), keep, passes };
             let net = Arc::new(train::train(&r, start, &o));
             let f = feel(&r, &net, SCORED, c.threads, 5);
             show(&f);
@@ -150,6 +181,21 @@ fn run(c: Cli, rules: impl Fn(&str) -> Result<Rules, String>, own: impl Fn(&str)
             let (p, e) = train::duel(&r, &brain(&r, &a)?, &brain(&r, &b)?, games, c.threads, c.seed);
             println!("{a} wins {:.1}% +-{:.1} (fair {:.1}%)", p * 100.0, e * 100.0, 100.0 / r.players as f32);
         }
+        Cmd::Beat { model, games, scored, out, with } => {
+            let champ = Arc::new(load(&r, &model)?);
+            let o = train::Opts { threads: c.threads, seed: c.seed, luck: true, ..train::Opts::default() };
+            let x = match &with {
+                Some(path) => load(&r, path)?,
+                None => {
+                    let x = beat::challenge(&r, &champ, games, &o);
+                    x.save(&out).map_err(|e| format!("{out}: {e}"))?;
+                    x
+                }
+            };
+            let (p, e) = beat::score(&r, &x, &champ, scored, c.threads, c.seed ^ 0xF4E5);
+            println!("{model}: the challenger wins {:.1}% +-{:.1} (fair {:.1}%)", p * 100.0, e * 100.0, 100.0 / r.players as f32);
+        }
+        Cmd::Regret { model, games } => regret::show(&r, &Arc::new(load(&r, &model)?), games, c.threads, c.seed),
         Cmd::Report { model, games } => report::report(&r, &Arc::new(load(&r, &model)?), games, c.threads, c.seed),
         Cmd::Watch { model } => report::watch(&r, &Arc::new(load(&r, &model)?), c.seed),
         Cmd::View { model, open } => {

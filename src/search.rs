@@ -9,7 +9,7 @@
 //! them. Odds add up to 100%, so that gain comes from whoever is left out, and
 //! a deal that includes everyone at the table can't have one.
 
-use crate::agent::{EDGE, value};
+use crate::agent::{EDGE, guess};
 use crate::net::Net;
 use crate::rules::{Rules, SPACES, TradeItem};
 use crate::state::{Debt, MAXP, State};
@@ -80,7 +80,7 @@ impl Money {
         for p in s.players() {
             let mut t = *s;
             t.cash[p] += 100;
-            m.slope[p] = slope((value(net, r, &t)[p] - before[p]) / 100.0);
+            m.slope[p] = slope((guess(net, r, &t)[p] - before[p]) / 100.0);
         }
         m
     }
@@ -118,6 +118,7 @@ struct Board {
     debt: Debt,
 }
 
+#[derive(Clone)]
 struct Page {
     of: Owner,
     board: Board,
@@ -129,6 +130,7 @@ struct Page {
 
 /// The good deals on this board, found once and reused until a deed changes
 /// hands, a group gets its first house, or somebody's cash moves a lot.
+#[derive(Clone)]
 pub struct Book {
     pub effort: Effort,
     pages: Vec<Page>,
@@ -199,7 +201,7 @@ fn joint(who: u8, odds: &Odds) -> f32 {
 
 pub fn odds_change(net: &Net, r: &Rules, s: &State, before: &Odds, d: &Deal) -> Option<Odds> {
     d.apply(r, s).map(|t| {
-        let v = value(net, r, &t);
+        let v = guess(net, r, &t);
         std::array::from_fn(|i| v[i] - before[i])
     })
 }
@@ -225,7 +227,7 @@ fn find(net: &Net, r: &Rules, s: &State, of: Owner, board: Board, last: Option<P
     if most < 2 {
         return page;
     }
-    let before = value(net, r, s);
+    let before = guess(net, r, s);
     let money = Money::new(net, r, s, &before);
     let plan = |deal: Deal| {
         let who = deal.members();
@@ -356,7 +358,7 @@ pub struct Ask<'a> {
 
 /// The best offer `me` can make out of `leads`, priced.
 pub fn best_offer(a: &Ask, leads: &[Plan]) -> Option<Deal> {
-    let before = value(a.net, a.r, a.s);
+    let before = guess(a.net, a.r, a.s);
     leads
         .iter()
         .filter_map(|p| price(a, &before, &p.deal, p.who, p.paid, p.slope))
@@ -486,7 +488,7 @@ pub fn fee(net: &Net, r: &Rules, s: &State, alone: &Odds, deal: &Deal, p: usize,
         if pay < least || last.is_some_and(|l| l.0 == pay) {
             break;
         }
-        let v = value(net, r, &deal.pay(q, p, pay).apply(r, s)?);
+        let v = guess(net, r, &deal.pay(q, p, pay).apply(r, s)?);
         let (mine, theirs) = (v[p] - alone[p], v[q] - alone[q]);
         if mine + theirs < 2.0 * EDGE {
             break;

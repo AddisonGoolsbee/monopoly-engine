@@ -92,6 +92,17 @@ It's graded on how the game goes afterwards, compared to the player's odds befor
 
 Odds always add up to 100%, so players in a deal can only gain from the ones left out. Nets never trade in a 2 player game, and a deal never includes the whole table.
 
+### How beatable is it?
+
+Playing well against yourself doesn't mean nobody can take advantage of you. Two commands check that, both borrowed from poker bots:
+
+- `mono beat MODEL` freezes a net and trains a challenger just to beat it, one seat against the rest (`src/beat.rs`). A fair share at 4 players is 25%. Against my own net, a challenger got to 27.1% ±0.2 after 200,000 games, partly by asking for more in trades. A better challenger could do more, so only compare nets at the same number of games.
+- `mono regret MODEL` copies games in the middle of a haggle and plays out every move the player could have made, with the same dice (`src/regret.rs`). If something they rarely do would have paid off, it shows up here.
+
+`beat` also takes the luck of the dice out of its scores: after every roll it subtracts how much better that roll was than the average one, going by the net's odds. That averages out to zero even if the net is wrong, and it does the work of almost 5 times as many games.
+
+`mono train --rivals a.bin,b.bin` trains against challengers. The net learned to handle those ones, but a new challenger did about as well as before.
+
 ### Use it from another project
 
 It's a library too, so a bigger ruleset can live in its own repo:

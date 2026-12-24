@@ -15,6 +15,7 @@ use crate::rules::{GROUPS, Rules};
 use crate::rng::Rng;
 use crate::state::{MAXP, State};
 use std::io::{Read, Write};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const H1: usize = 32;
@@ -36,6 +37,9 @@ pub struct Net {
     /// Different after every change to the weights.
     stamp: u64,
     pub haggler: Haggler,
+    /// Who it's playing against, if it knows: its own seat, and the net in the
+    /// others. Then it trades on what they really think a deal is worth.
+    pub rival: Option<(usize, Arc<Net>)>,
     pub games: u64,
     /// `Rules::id` it was last trained on.
     pub rules: u64,
@@ -133,6 +137,16 @@ pub struct Memory {
 
 const SEEN: usize = 1024;
 
+impl Memory {
+    fn reset(&mut self, of: (u64, u64, usize)) {
+        *self = Memory { of, ..Memory::default() };
+    }
+
+    pub fn is_for(&self, net: &Net, r: &Rules) -> bool {
+        self.of == net.with(r)
+    }
+}
+
 impl Default for Memory {
     fn default() -> Self {
         Memory { of: (0, 0, 0), board: Board::default(), groups: [[[0.0; H1]; MAXP]; GROUPS], holds: [0; GROUPS], sums: [[0.0; H1]; MAXP], seen: Box::new([(0, [0.0; MAXP]); SEEN]) }
@@ -195,9 +209,14 @@ impl Net {
         for x in &mut w[W3..] {
             *x = rng.normal() * 0.05;
         }
-        let mut net = Net { w, gap: vec![], back: vec![0.0; 2 * H1 * H2], stamp: 0, haggler: Haggler::new(&mut rng), games: 0, rules: 0 };
+        let mut net = Net { w, gap: vec![], back: vec![0.0; 2 * H1 * H2], stamp: 0, haggler: Haggler::new(&mut rng), rival: None, games: 0, rules: 0 };
         net.refresh();
         net
+    }
+
+    /// The same net in seat `me`, knowing everyone else is `them`.
+    pub fn against(&self, me: usize, them: &Arc<Net>) -> Arc<Net> {
+        Arc::new(Net { rival: Some((me, them.clone())), ..self.clone() })
     }
 
     #[inline(never)]
@@ -210,15 +229,19 @@ impl Net {
         h
     }
 
+    fn with(&self, r: &Rules) -> (u64, u64, usize) {
+        (self.stamp, r.id, r.board.as_ptr() as usize)
+    }
+
     fn row(&self, at: usize) -> &[f32] {
         &self.w[at * H1..(at + 1) * H1]
     }
 
     /// Win odds for every seat. Same answer as `forward` on the same position.
     pub fn odds(&self, r: &Rules, s: &State, m: &mut Memory) -> [f32; MAXP] {
-        let of = (self.stamp, r.id, r.board.as_ptr() as usize);
+        let of = self.with(r);
         if m.of != of {
-            *m = Memory { of, ..Memory::default() };
+            m.reset(of);
         }
         let key = s.key();
         let slot = key as usize % SEEN;
@@ -333,8 +356,9 @@ impl Net {
     }
 
     /// Adds the cross entropy gradient for one sample. Returns the loss.
+    /// With `only`, just that seat's odds have to be right.
     /// Call `finish` on `grad` once the batch is done.
-    pub fn backward(&self, f: &Features, target: &[f32; MAXP], grad: &mut [f32]) -> f32 {
+    pub fn backward(&self, f: &Features, target: &[f32; MAXP], only: Option<usize>, grad: &mut [f32]) -> f32 {
         let mut h1 = [[0.0f32; H1]; MAXP];
         let mut sum = [0.0f32; H1];
         for i in 0..MAXP {
@@ -367,7 +391,10 @@ impl Net {
             if target[i] > 0.0 {
                 loss -= target[i] * p[i].max(1e-9).ln();
             }
-            let dz = p[i] - target[i];
+            let dz = match only {
+                Some(me) if i != me => (target[me] - p[me]) * p[i] / (1.0 - p[me]).max(1e-6),
+                _ => p[i] - target[i],
+            };
             for k in 0..H2 {
                 grad[W3 + k] += dz * h2[i][k];
                 d2[i][k] = if h2[i][k] > 0.0 { dz * out[k] } else { 0.0 };

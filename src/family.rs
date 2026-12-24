@@ -216,7 +216,7 @@ fn learn(tables: &[(Rules, &Mix)], now: &mut Family, avg: &mut Family, adam: &mu
                 for _ in 0..CHUNK {
                     let x = &pools[t][rng.below(pools[t].len())];
                     crate::features::extract(r, &x.s, &mut f);
-                    loss += net.backward(&f, &x.y, &mut g);
+                    loss += net.backward(&f, &x.y, x.only, &mut g);
                 }
                 Net::finish(&mut g);
                 for (k, block) in mine.chunks_exact_mut(PARAMS).enumerate() {

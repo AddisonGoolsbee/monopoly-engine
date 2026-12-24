@@ -4,6 +4,7 @@
 //! `variant` is where another ruleset plugs in.
 
 pub mod agent;
+pub mod beat;
 pub mod cli;
 pub mod family;
 pub mod features;
@@ -12,6 +13,7 @@ pub mod game;
 pub mod haggle;
 pub mod net;
 pub mod options;
+pub mod regret;
 pub mod report;
 pub mod rng;
 pub mod rules;

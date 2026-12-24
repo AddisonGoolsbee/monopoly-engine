@@ -40,6 +40,8 @@ pub struct Said {
     /// Positions seen in the game by then, and the player's win odds.
     pub at: usize,
     pub before: f32,
+    /// How much the dice had helped the player by then.
+    pub luck: f32,
     /// How it turned out compared to `before`. Filled in after the game.
     pub grade: f32,
 }
@@ -254,7 +256,7 @@ mod tests {
     fn said(rng: &mut Rng, net: &Haggler) -> Said {
         let facts = std::array::from_fn(|_| rng.normal());
         let (did, odds, real) = net.pick(&facts, (1 << MOVES) - 1, rng.normal(), rng);
-        Said { facts, open: (1 << MOVES) - 1, did, odds, real, at: 0, before: 0.0, grade: 0.0 }
+        Said { facts, open: (1 << MOVES) - 1, did, odds, real, at: 0, before: 0.0, luck: 0.0, grade: 0.0 }
     }
 
     /// The gradient against a plain numeric one.

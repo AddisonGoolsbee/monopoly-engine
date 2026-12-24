@@ -1,10 +1,12 @@
-use crate::agent::{Agent, EDGE, Reply, value};
+use crate::agent::{Agent, EDGE, Reply, guess, value};
+use crate::net::Net;
 use crate::options::{self, Act, Opt};
 use crate::rng::Rng;
 use crate::rules::{Card, Heir, Kind, Rules, SPACES, TradeItem};
 use crate::state::{DRAW, Debt, MAXP, NONE, POT, State};
 use crate::search::{Book, fee};
 use crate::trade::{Deal, seats};
+use std::sync::Arc;
 
 #[derive(Default, Clone)]
 pub struct Tally {
@@ -27,8 +29,14 @@ pub struct Game<'a> {
     pub tally: Tally,
     /// Positions seen, for training.
     pub trail: Option<Vec<State>>,
+    /// The luck so far at each of them.
+    pub lucks: Vec<[f32; MAXP]>,
     pub on_event: Option<&'a mut dyn FnMut(&State, usize, Event)>,
     pub rng: Rng,
+    /// Apart from `rng`, so the dice stay the same whatever else happens.
+    dice: Rng,
+    /// How much the dice have helped each player so far, going by a net's odds.
+    pub luck: Option<(Arc<Net>, [f32; MAXP])>,
     /// False when the last risky choice went wrong.
     pub lucky: bool,
     /// Did this landing get them the deed?
@@ -68,7 +76,10 @@ impl<'a> Game<'a> {
             agents,
             tally: Tally::default(),
             trail: None,
+            lucks: vec![],
             on_event: None,
+            dice: Rng::new(rng.next()),
+            luck: None,
             rng,
             lucky: true,
             bought: false,
@@ -97,6 +108,7 @@ impl<'a> Game<'a> {
             && t.last() != Some(&self.s)
         {
             t.push(self.s);
+            self.lucks.push(self.luck.as_ref().map_or([0.0; MAXP], |x| x.1));
         }
     }
 
@@ -126,6 +138,11 @@ impl<'a> Game<'a> {
 
     pub fn play(&mut self) -> u8 {
         self.r.variant.start(self);
+        self.go_on()
+    }
+
+    /// Plays from wherever the game is to the end.
+    pub fn go_on(&mut self) -> u8 {
         while !self.s.over() {
             if self.s.rolls >= self.r.max_rolls {
                 self.s.winner = DRAW;
@@ -134,6 +151,33 @@ impl<'a> Game<'a> {
             self.turn(self.s.next as usize);
         }
         self.s.winner
+    }
+
+    /// One turn, doubles and all. For stopping between turns, call it instead
+    /// of `play`.
+    pub fn step(&mut self) {
+        self.turn(self.s.next as usize);
+    }
+
+    /// A copy that goes on exactly the same way, dice included.
+    pub fn fork(&self) -> Game<'a> {
+        Game {
+            r: self.r,
+            s: self.s,
+            agents: self.agents.clone(),
+            tally: self.tally.clone(),
+            trail: None,
+            lucks: vec![],
+            on_event: None,
+            rng: self.rng.clone(),
+            dice: self.dice.clone(),
+            luck: self.luck.clone(),
+            lucky: self.lucky,
+            bought: self.bought,
+            opts: Vec::with_capacity(64),
+            decks: self.decks.clone(),
+            book: self.book.clone(),
+        }
     }
 
     fn turn(&mut self, p: usize) {
@@ -158,8 +202,9 @@ impl<'a> Game<'a> {
             }
 
             self.s.rolls += 1;
-            let (a, b) = (self.rng.die(), self.rng.die());
+            let (a, b) = (self.dice.die(), self.dice.die());
             self.event(p, Event::Rolled(a, b));
+            self.count_luck(p, a + b, a == b);
             let mut again = a == b;
             self.s.next = self.s.after(p) as u8;
             if self.s.jail[p] > 0 {
@@ -189,6 +234,70 @@ impl<'a> Game<'a> {
                 return;
             }
         }
+    }
+
+    /// Adds how this roll compares to the average one. It's zero on average
+    /// however wrong the net is, so taking it off a result removes noise and
+    /// changes nothing else.
+    fn count_luck(&mut self, p: usize, rolled: usize, double: bool) {
+        let Some((net, _)) = &self.luck else { return };
+        let stays = |double: bool| self.s.jail[p] > 0 && !double;
+        let after = |sum: usize, double: bool| if stays(double) { value(net, self.r, &self.s) } else { self.after_roll(net, p, sum) };
+        let mut usual = [0.0; MAXP];
+        let mut add = |ways: f32, v: [f32; MAXP]| (0..MAXP).for_each(|i| usual[i] += v[i] * ways / 36.0);
+        if self.s.jail[p] > 0 {
+            add(30.0, after(0, false));
+            (1..=6).for_each(|d| add(1.0, after(2 * d, true)));
+        } else {
+            (2..=12).for_each(|sum| add(6.0 - (sum as f32 - 7.0).abs(), after(sum, false)));
+        }
+        let real = after(rolled, double);
+        let luck = &mut self.luck.as_mut().unwrap().1;
+        (0..MAXP).for_each(|i| luck[i] += real[i] - usual[i]);
+    }
+
+    /// Odds if `p` moves this far, pays the rent or tax, and buys what's for
+    /// sale if that's better. Cards are left out.
+    fn after_roll(&self, net: &Net, p: usize, steps: usize) -> [f32; MAXP] {
+        let r = self.r;
+        let mut s = self.s;
+        let to = s.pos[p] as usize + steps;
+        let sp = to % SPACES;
+        s.pos[p] = sp as u8;
+        s.jail[p] = 0;
+        s.next = s.after(p) as u8;
+        if to >= SPACES {
+            s.cash[p] += if to == SPACES { r.land_on_go } else { r.go_salary };
+        }
+        let b = &r.board[sp];
+        let owed = match b.kind {
+            Kind::GoToJail => {
+                s.pos[p] = r.jail_space as u8;
+                s.jail[p] = 1;
+                None
+            }
+            Kind::Parking => {
+                s.cash[p] += s.pot;
+                s.pot = 0;
+                None
+            }
+            Kind::Tax => Some((b.tax, if r.free_parking_pot { POT } else { NONE })),
+            Kind::Street | Kind::Rail | Kind::Utility if s.owner[sp] != NONE && s.owner[sp] as usize != p && !s.mort[sp] => Some((s.rent(r, sp, steps as i32), s.owner[sp])),
+            _ => None,
+        };
+        if let Some((amount, to)) = owed {
+            s.debt = Debt { who: p as u8, to, amount };
+        }
+        let v = value(net, r, &s);
+        if b.ownable() && s.owner[sp] == NONE && s.cash[p] >= b.price {
+            s.cash[p] -= b.price;
+            s.owner[sp] = p as u8;
+            let bought = value(net, r, &s);
+            if bought[p] > v[p] {
+                return bought;
+            }
+        }
+        v
     }
 
     fn manage(&mut self, p: usize, before_roll: bool) {
@@ -232,6 +341,7 @@ impl<'a> Game<'a> {
     fn clock(&mut self, p: usize) {
         if let Some(t) = &self.trail {
             self.agents[p].clock = Some(t.len());
+            self.agents[p].luck = self.luck.as_ref().map_or(0.0, |x| x.1[p]);
         }
     }
 
@@ -416,7 +526,7 @@ impl<'a> Game<'a> {
         t.cash[p] -= r.board[sp].price;
         t.owner[sp] = p as u8;
         let Some(net) = self.agents[p].net() else { return false };
-        let alone = self.opts.iter().map(|o| value(&net, r, &o.state)).max_by(|a, b| a[p].total_cmp(&b[p])).unwrap();
+        let alone = self.opts.iter().map(|o| guess(&net, r, &o.state)).max_by(|a, b| a[p].total_cmp(&b[p])).unwrap();
         let mut best: Option<(f32, Deal)> = None;
         for q in self.s.players().filter(|&q| q != p) {
             let deal = Deal::EMPTY.send(sp, p, q);
@@ -431,8 +541,8 @@ impl<'a> Game<'a> {
         let after = deal.apply(r, &t).unwrap();
         // The buyer checks it with their own net.
         let Some(theirs) = self.agents[q].net() else { return false };
-        let alone = self.opts.iter().map(|o| value(&theirs, r, &o.state)).max_by(|a, b| a[p].total_cmp(&b[p])).unwrap();
-        if value(&theirs, r, &after)[q] - alone[q] < EDGE {
+        let alone = self.opts.iter().map(|o| guess(&theirs, r, &o.state)).max_by(|a, b| a[p].total_cmp(&b[p])).unwrap();
+        if guess(&theirs, r, &after)[q] - alone[q] < EDGE {
             return false;
         }
         self.event(p, Event::BuysFor(&deal));

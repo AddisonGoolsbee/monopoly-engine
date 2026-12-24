@@ -37,11 +37,14 @@ pub struct Habit {
     pub always: bool,
 }
 
+#[derive(Clone)]
 pub struct Agent {
     pub brain: Brain,
     pub me: usize,
     /// Self-play noise. Zero when playing for real.
     pub explore: f32,
+    /// How often it does something completely random in training.
+    pub wild: f32,
     /// Always or never makes some move, to see what choosing is worth.
     pub habit: Option<Habit>,
     /// Leans this player toward stubborn or soft for a whole training game.
@@ -49,12 +52,18 @@ pub struct Agent {
     /// How far into the game it is, when what gets said should be kept.
     pub clock: Option<usize>,
     pub said: Vec<Said>,
+    /// How much the dice have helped so far.
+    pub luck: f32,
+    /// Things said so far this game, and what to say when it gets to that many.
+    pub spoke: usize,
+    pub force: Option<(usize, usize)>,
     rng: Rng,
     last: Option<Deal>,
 }
 
 thread_local! {
-    static MEMORY: std::cell::RefCell<Memory> = std::cell::RefCell::default();
+    /// The last two nets asked, latest first.
+    static MEMORY: std::cell::RefCell<[Memory; 2]> = std::cell::RefCell::default();
 }
 
 /// Win odds for every seat, with any debt settled first.
@@ -72,7 +81,22 @@ pub fn value(net: &Net, r: &Rules, s: &State) -> [f32; MAXP] {
     if s.over() {
         return outcome(s);
     }
-    MEMORY.with_borrow_mut(|m| net.odds(r, s, m))
+    MEMORY.with_borrow_mut(|m| {
+        if !m[0].is_for(net, r) {
+            m.swap(0, 1);
+        }
+        net.odds(r, s, &mut m[0])
+    })
+}
+
+/// `value`, but with everyone else's odds the way they see them, when `net`
+/// knows who it's up against.
+pub fn guess(net: &Net, r: &Rules, s: &State) -> [f32; MAXP] {
+    let mine = value(net, r, s);
+    let Some((me, them)) = &net.rival else { return mine };
+    let mut v = value(them, r, s);
+    v[*me] = mine[*me];
+    v
 }
 
 /// Win odds after a choice, counting the chance it goes wrong.
@@ -99,7 +123,7 @@ pub fn outcome(s: &State) -> [f32; MAXP] {
 impl Agent {
     pub fn new(brain: Brain, me: usize, explore: f32, mut rng: Rng) -> Self {
         let mood = if explore > 0.0 && rng.unit() < 0.3 { rng.normal() * 1.5 } else { 0.0 };
-        Agent { brain, me, explore, habit: None, mood, clock: None, said: vec![], rng, last: None }
+        Agent { brain, me, explore, wild: if explore > 0.0 { 0.02 } else { 0.0 }, habit: None, mood, clock: None, said: vec![], luck: 0.0, spoke: 0, force: None, rng, last: None }
     }
 
     pub fn net(&self) -> Option<Arc<Net>> {
@@ -125,7 +149,7 @@ impl Agent {
             }
             Brain::Bot => bot_pick(r, opts, p, must),
             Brain::Net(net) => {
-                if self.explore > 0.0 && self.rng.unit() < 0.02 {
+                if self.rng.unit() < self.wild {
                     return self.rng.below(opts.len());
                 }
                 let mut best = (0, f32::NEG_INFINITY);
@@ -178,13 +202,13 @@ impl Agent {
             Brain::Random => None,
             Brain::Bot => bot_propose(r, s, me, no),
             Brain::Net(net) => {
-                if self.explore > 0.0 && self.rng.unit() < 0.02 {
+                if self.rng.unit() < self.wild {
                     return self.random_deal(r, s);
                 }
                 let with = s.players().fold(0, |m, p| m | 1 << p) & !no;
                 let leads = book.leads(&net, r, s, me, with);
                 let top = leads.first()?;
-                let before = value(&net, r, s);
+                let before = guess(&net, r, s);
                 let other = book.elsewhere(&net, r, s, me, top.deal.members());
                 let view = View { r, s, me, deal: &top.deal, round: 0, before: &before, bare: &top.odds, terms: None, other };
                 let did = self.say(&net, &view, ASK | 1 << WALK);
@@ -207,10 +231,10 @@ impl Agent {
             Brain::Net(net) => {
                 let Some(t) = deal.apply(r, s) else { return Reply::Reject };
                 let who = deal.members();
-                let v0 = value(&net, r, s);
-                let v1 = value(&net, r, &t);
+                let v0 = guess(&net, r, s);
+                let v1 = guess(&net, r, &t);
                 let mine = v1[me] - v0[me];
-                if self.explore > 0.0 && mine > -0.1 && self.rng.unit() < 0.02 {
+                if mine > -0.1 && self.rng.unit() < self.wild {
                     return Reply::Accept;
                 }
                 let open = ASK | 1 << WALK | ((mine > EDGE) as u16) << TAKE;
@@ -244,9 +268,15 @@ impl Agent {
     /// Picks what to say, and keeps it for learning.
     fn say(&mut self, net: &Net, view: &View, open: u16) -> usize {
         let facts = view.facts();
-        let (did, odds, real) = net.haggler.pick(&facts, open, self.mood, &mut self.rng);
+        let (mut did, odds, real) = net.haggler.pick(&facts, open, self.mood, &mut self.rng);
+        if let Some((at, instead)) = self.force
+            && at == self.spoke
+        {
+            did = instead;
+        }
+        self.spoke += 1;
         if let Some(at) = self.clock {
-            self.said.push(Said { facts, open, did, odds, real, at, before: view.before[self.me], grade: 0.0 });
+            self.said.push(Said { facts, open, did, odds, real, at, before: view.before[self.me], luck: self.luck, grade: 0.0 });
         }
         did
     }
