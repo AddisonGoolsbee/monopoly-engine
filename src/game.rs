@@ -36,7 +36,7 @@ pub struct Game<'a> {
     /// The choices on offer. Fill it, then `ask`.
     pub opts: Vec<Opt>,
     decks: [Vec<u8>; 2],
-    book: Book,
+    pub book: Book,
 }
 
 pub enum Event<'e> {

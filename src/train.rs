@@ -5,6 +5,7 @@ use crate::haggle::{ASKS, Haggler, Said, TAKE, WEIGHTS};
 use crate::net::{Adam, Net, PARAMS};
 use crate::rng::Rng;
 use crate::rules::Rules;
+use crate::search::QUICK;
 use crate::state::{DRAW, MAXP, NONE, State};
 use std::sync::{Arc, Barrier, Mutex, RwLock};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -87,6 +88,7 @@ pub(crate) fn self_play(r: &Rules, net: &Arc<Net>, old: &[Arc<Net>], o: &Opts, l
         .collect();
     let mut g = Game::new(r, agents, Rng::new(rng.next()));
     g.trail = Some(vec![]);
+    g.book.effort = QUICK;
     g.play();
     let trail = g.trail.take().unwrap();
     // Cut short is not a tie. Learn from what the net makes of the position.

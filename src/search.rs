@@ -18,16 +18,31 @@ use crate::trade::{ASSETS, CARD0, Deal, bits, seats, tradeable};
 
 /// Deals kept and extended at each step.
 const BEAM: usize = 6;
-/// Bigger deals checked with the net at each step.
-const TRIES: usize = 10;
 const STEPS: usize = 4;
 /// How much a bigger deal has to add to the smaller one it grew from.
 const WORTH_ADDING: f32 = 0.005;
-/// Deals priced to see if the players can really pay for them.
-const CHECKED: usize = 16;
-const PER_PLAYER: usize = 3;
-/// Cash change that makes it worth looking again.
-const STALE: i32 = 400;
+
+/// How hard to look for deals.
+#[derive(Clone, Copy)]
+pub struct Effort {
+    /// Bigger deals checked with the net at each step.
+    tries: usize,
+    /// Deals priced to see if the players can really pay for them.
+    priced: usize,
+    /// Of those, how many to keep for each player.
+    each: usize,
+    /// How many of their best deals a player compares before offering one.
+    compare: usize,
+    /// Cash change that makes it worth looking again.
+    stale: i32,
+}
+
+/// One player searching like this wins about 1 point more than with `QUICK`.
+pub const FULL: Effort = Effort { tries: 20, priced: 32, each: 5, compare: 4, stale: 200 };
+
+/// For training, where more games are worth more than better deals.
+pub const QUICK: Effort = Effort { tries: 10, priced: 16, each: 3, compare: 2, stale: 400 };
+
 /// Small moves far from the last deed that moved keep their old answers for
 /// this many searches.
 const REUSE: u32 = 5;
@@ -114,10 +129,16 @@ struct Page {
 
 /// The good deals on this board, found once and reused until a deed changes
 /// hands, a group gets its first house, or somebody's cash moves a lot.
-#[derive(Default)]
 pub struct Book {
+    pub effort: Effort,
     pages: Vec<Page>,
     refused: Vec<(u32, Deal)>,
+}
+
+impl Default for Book {
+    fn default() -> Self {
+        Book { effort: FULL, pages: vec![], refused: vec![] }
+    }
 }
 
 impl Book {
@@ -134,10 +155,11 @@ impl Book {
     /// The best couple of deals for `me` with only players in `with`.
     pub fn leads(&mut self, net: &Net, r: &Rules, s: &State, me: usize, with: u8) -> Vec<Plan> {
         let refused = self.refused(s);
+        let compare = self.effort.compare;
         self.deals(net, r, s)
             .iter()
             .filter(|p| p.who >> me & 1 == 1 && p.who & !with == 0 && !refused.iter().any(|d| d.same_assets(&p.deal)))
-            .take(2)
+            .take(compare)
             .cloned()
             .collect()
     }
@@ -161,12 +183,12 @@ impl Book {
         let old = self.pages.iter().position(|p| p.of == of);
         if let Some(i) = old {
             let p = &self.pages[i];
-            if p.board == board && (0..MAXP).all(|q| (p.cash[q] - s.cash[q]).abs() < STALE) {
+            if p.board == board && (0..MAXP).all(|q| (p.cash[q] - s.cash[q]).abs() < self.effort.stale) {
                 return &self.pages[i].good;
             }
         }
         let last = old.map(|i| self.pages.swap_remove(i));
-        self.pages.push(find(net, r, s, of, board, last));
+        self.pages.push(find(net, r, s, of, board, last, self.effort));
         &self.pages.last().unwrap().good
     }
 }
@@ -196,7 +218,7 @@ fn reusable(r: &Rules, board: &Board, last: Option<Page>) -> (Vec<Plan>, u32) {
 }
 
 /// Everyone's best deals on this board.
-fn find(net: &Net, r: &Rules, s: &State, of: Owner, board: Board, last: Option<Page>) -> Page {
+fn find(net: &Net, r: &Rules, s: &State, of: Owner, board: Board, last: Option<Page>, effort: Effort) -> Page {
     let mut page = Page { of, board, cash: s.cash, small: vec![], good: vec![], age: 0 };
     let players: Vec<usize> = s.players().collect();
     let most = (r.trade.max_players as usize).min(players.len() - 1);
@@ -284,7 +306,7 @@ fn find(net: &Net, r: &Rules, s: &State, of: Owner, board: Board, last: Option<P
         let mut tried: Vec<Deal> = vec![];
         let mut grown: Vec<Plan> = vec![];
         while let Some((_, i, j)) = guesses.pop() {
-            if tried.len() == TRIES {
+            if tried.len() == effort.tries {
                 break;
             }
             let deal = beam[i].deal.and(&small[j].deal);
@@ -303,8 +325,8 @@ fn find(net: &Net, r: &Rules, s: &State, of: Owner, board: Board, last: Option<P
     all.retain(|p| p.each() > EDGE);
     all.sort_by(|a, b| b.each().total_cmp(&a.each()));
     let mut count = [0; MAXP];
-    for mut p in all.into_iter().take(CHECKED) {
-        if seats(p.who).all(|q| count[q] >= PER_PLAYER) {
+    for mut p in all.into_iter().take(effort.priced) {
+        if seats(p.who).all(|q| count[q] >= effort.each) {
             continue;
         }
         let me = seats(p.who).next().unwrap();
