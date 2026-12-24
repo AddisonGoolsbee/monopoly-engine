@@ -311,7 +311,7 @@ impl<'a> Recorder<'a> {
             }
             Act::Mortgage(sp) => ("mortgage", format!("{who} mortgages {} for ${}", self.sp(sp), r.board[sp].mortgage), vec![sp]),
             Act::Unmortgage(sp) => ("mortgage", format!("{who} pays off the mortgage on {} for ${}", self.sp(sp), r.board[sp].buyback()), vec![sp]),
-            Act::PayJail => ("jail", format!("{who} pays ${} to leave jail", r.jail_fine), vec![r.jail_space]),
+            Act::PayJail => ("jail", format!("{who} pays ${} to leave jail", s.cash[p] - t.cash[p]), vec![r.jail_space]),
             Act::UseJailCard => ("jail", format!("{who} uses a jail card to get out"), vec![r.jail_space]),
             act @ Act::Other { .. } => {
                 let words = act.describe(r);

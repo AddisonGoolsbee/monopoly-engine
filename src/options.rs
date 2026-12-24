@@ -67,12 +67,13 @@ pub fn manage(r: &Rules, s: &State, p: usize, before_roll: bool, out: &mut Vec<O
             t.jail[p] = 0;
             add(Act::UseJailCard, t);
         }
-        if s.cash[p] >= r.jail_fine && r.variant.pays_first(s, p) {
+        let fine = r.variant.jail_fine(r, s, p);
+        if s.cash[p] >= fine && r.variant.pays_first(s, p) {
             let mut t = *s;
-            t.cash[p] -= r.jail_fine;
+            t.cash[p] -= fine;
             t.jail[p] = 0;
             if r.free_parking_pot {
-                t.pot += r.jail_fine;
+                t.pot += fine;
             }
             add(Act::PayJail, t);
         }

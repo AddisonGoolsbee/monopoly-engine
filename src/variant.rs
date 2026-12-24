@@ -35,6 +35,11 @@ pub trait Variant: Send + Sync {
         true
     }
 
+    /// What it costs `p` to leave jail before rolling.
+    fn jail_fine(&self, r: &Rules, _s: &State, _p: usize) -> i32 {
+        r.jail_fine
+    }
+
     /// `p` is in jail and didn't roll doubles. True if that ends the turn.
     fn stuck(&self, g: &mut Game, p: usize) -> bool {
         if g.s.jail[p] < g.r.jail_turns {
