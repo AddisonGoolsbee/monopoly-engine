@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand};
 use crate::agent::{Agent, Brain};
+use crate::feel::{feel, log, show};
 use crate::game::Game;
 use crate::net::Net;
 use crate::rng::Rng;
@@ -8,6 +9,8 @@ use crate::{report, train, view};
 use std::sync::Arc;
 
 const MODEL: &str = "models/config.bin";
+/// Games played to score a net after training.
+const SCORED: usize = 2000;
 
 #[derive(Parser)]
 #[command(about = "Monopoly rules lab: change config.toml, retrain, see how the game plays")]
@@ -138,7 +141,10 @@ fn run(c: Cli, rules: impl Fn(&str) -> Result<Rules, String>, own: impl Fn(&str)
         Cmd::Train { out, from, minutes, games, lr, lambda, explore, patience, tables, keep, passes } => {
             let start = from.map(|f| Net::load(&f)).transpose()?;
             let o = train::Opts { minutes, threads: c.threads, games, lr, lambda, explore, patience, seed: c.seed, out, tables: tables.iter().map(|&n| n as usize).collect(), keep, passes };
-            train::train(&r, start, &o);
+            let net = Arc::new(train::train(&r, start, &o));
+            let f = feel(&r, &net, SCORED, c.threads, 5);
+            show(&f);
+            log(&format!("train {} {minutes} min", o.out), &f).map_err(|e| format!("runs/scores.tsv: {e}"))?;
         }
         Cmd::Duel { a, b, games } => {
             let (p, e) = train::duel(&r, &brain(&r, &a)?, &brain(&r, &b)?, games, c.threads, c.seed);

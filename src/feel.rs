@@ -12,12 +12,13 @@ use crate::rules::{Kind, Rules};
 use crate::state::{DRAW, MAXP, NONE, State};
 use crate::trade::{CARD0, bits};
 use crate::train::spread;
+use std::io::Write;
 use std::sync::Arc;
 
 /// Kinds of `Act::Other` counted.
 pub const KINDS: usize = 16;
 /// Nobody is past this yet while a game is open.
-const SURE: f32 = 0.9;
+const SURE: f32 = 0.95;
 /// How far through the game to look at the eventual winner's odds.
 pub const MARKS: [f64; 4] = [0.25, 0.5, 0.75, 0.9];
 
@@ -28,7 +29,7 @@ pub struct Feel {
     /// Rolls in a typical game, and in one longer than 90% of them.
     pub median: f64,
     pub long: f64,
-    /// Rolls while anybody can still win, and after someone is past 90%.
+    /// Rolls while anybody can still win, and after someone is past 95%.
     pub open: f64,
     pub closed: f64,
     /// Games stopped because nobody could finish.
@@ -70,6 +71,11 @@ impl Feel {
     /// Color groups worth buying at least half the time.
     pub fn worthwhile(&self) -> usize {
         self.buys.iter().filter(|&&b| b >= 0.5).count()
+    }
+
+    /// Points a game lost by never thinking about any kind of move.
+    pub fn autopilot(&self) -> f64 {
+        self.moves.iter().map(|m| m.autopilot()).sum()
     }
 }
 
@@ -329,11 +335,30 @@ pub fn stubborn(r: &Rules, net: &Arc<Net>, habit: Habit, games: usize, threads: 
 
 pub fn show(f: &Feel) {
     println!("## Feel");
-    println!("open: {:.0} rolls while anyone can still win, then {:.0} after someone is past 90%", f.open, f.closed);
+    println!("open: {:.0} rolls while anyone can still win, then {:.0} after someone is past {:.0}%", f.open, f.closed, SURE * 100.0);
+    println!("games that never end: {:.1}%", f.stuck * 100.0);
     println!("close calls: {:.1} per player while open, where the best two moves are within a point", f.close);
+    println!("autopilot costs: {:.1} points a game from never thinking about any move", f.autopilot());
     println!("color groups worth buying: {} of {}", f.worthwhile(), f.buys.len());
     println!("winner's odds a quarter, half and three quarters in: {}", f.path[..3].iter().map(|x| format!("{:.0}%", x * 100.0)).collect::<Vec<_>>().join(", "));
     println!("comebacks: {:.1} climbs from under 10% to over 25%, and {:.0}% of winners had been under 10%", f.rallies, f.back * 100.0);
     println!("big swings: {:.1} turns that move someone's odds 10+ points", f.swings);
     println!("lead changes: {:.1}", f.leads);
+}
+
+/// Adds a line to `runs/scores.tsv`, so every training run can be compared.
+pub fn log(what: &str, f: &Feel) -> std::io::Result<()> {
+    let path = std::path::Path::new("runs/scores.tsv");
+    std::fs::create_dir_all("runs")?;
+    let new = !path.exists();
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    if new {
+        writeln!(file, "when\twhat\topen\tdecided\tnever ends %\tclose calls\tautopilot\tgroups\todds at half %\todds at 3/4 %\tclimbs\twinners once under 10%\tswings\tlead changes")?;
+    }
+    let when = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs());
+    writeln!(
+        file,
+        "{when}\t{what}\t{:.0}\t{:.0}\t{:.2}\t{:.1}\t{:.1}\t{}\t{:.0}\t{:.0}\t{:.2}\t{:.0}\t{:.1}\t{:.1}",
+        f.open, f.closed, f.stuck * 100.0, f.close, f.autopilot(), f.worthwhile(), f.path[1] * 100.0, f.path[2] * 100.0, f.rallies, f.back * 100.0, f.swings, f.leads
+    )
 }
