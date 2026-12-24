@@ -34,8 +34,8 @@ pub struct Feel {
     pub closed: f64,
     /// Games stopped because nobody could finish.
     pub stuck: f64,
-    /// Choices per player, while open, where the best two different moves are
-    /// within a point.
+    /// Agency: choices per player where the best two different moves are within
+    /// a point, per 100 open rolls. Longer games don't score higher.
     pub close: f64,
     pub deals: f64,
     /// Deals struck as "pay me and I'll buy it for you".
@@ -73,9 +73,9 @@ impl Feel {
         self.buys.iter().filter(|&&b| b >= 0.5).count()
     }
 
-    /// Points a game lost by never thinking about any kind of move.
+    /// Points lost per 100 open rolls by never thinking about any kind of move.
     pub fn autopilot(&self) -> f64 {
-        self.moves.iter().map(|m| m.autopilot()).sum()
+        100.0 * self.moves.iter().map(|m| m.autopilot()).sum::<f64>() / self.open.max(1.0)
     }
 }
 
@@ -290,7 +290,7 @@ pub fn feel(r: &Rules, net: &Arc<Net>, games: usize, threads: usize, seed: u64) 
         open: mean(&|x| x.open),
         closed: mean(&|x| x.closed),
         stuck: mean(&|x| x.stuck),
-        close: mean(&|x| x.close),
+        close: 100.0 * mean(&|x| x.close) / mean(&|x| x.open).max(1.0),
         deals: mean(&|x| x.deals),
         bought_for: mean(&|x| x.bought_for),
         buys: (0..r.groups.len()).map(|g| sum(&|x| x.offers[g][0]) / sum(&|x| x.offers[g][1]).max(1.0)).collect(),
@@ -337,8 +337,8 @@ pub fn show(f: &Feel) {
     println!("## Feel");
     println!("open: {:.0} rolls while anyone can still win, then {:.0} after someone is past {:.0}%", f.open, f.closed, SURE * 100.0);
     println!("games that never end: {:.1}%", f.stuck * 100.0);
-    println!("close calls: {:.1} per player while open, where the best two moves are within a point", f.close);
-    println!("autopilot costs: {:.1} points a game from never thinking about any move", f.autopilot());
+    println!("close calls: {:.1} per player per 100 open rolls, where the best two moves are within a point", f.close);
+    println!("autopilot costs: {:.1} points per 100 open rolls from never thinking about any move", f.autopilot());
     println!("color groups worth buying: {} of {}", f.worthwhile(), f.buys.len());
     println!("winner's odds a quarter, half and three quarters in: {}", f.path[..3].iter().map(|x| format!("{:.0}%", x * 100.0)).collect::<Vec<_>>().join(", "));
     println!("comebacks: {:.1} climbs from under 10% to over 25%, and {:.0}% of winners had been under 10%", f.rallies, f.back * 100.0);
@@ -353,7 +353,7 @@ pub fn log(what: &str, f: &Feel) -> std::io::Result<()> {
     let new = !path.exists();
     let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
     if new {
-        writeln!(file, "when\twhat\topen\tdecided\tnever ends %\tclose calls\tautopilot\tgroups\todds at half %\todds at 3/4 %\tclimbs\twinners once under 10%\tswings\tlead changes")?;
+        writeln!(file, "when\twhat\topen\tdecided\tnever ends %\tclose calls per 100 open rolls\tautopilot per 100 open rolls\tgroups\todds at half %\todds at 3/4 %\tclimbs\twinners once under 10%\tswings\tlead changes")?;
     }
     let when = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs());
     writeln!(
