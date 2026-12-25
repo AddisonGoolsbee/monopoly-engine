@@ -287,21 +287,15 @@ fn find(net: &Net, r: &Rules, s: &State, of: Owner, board: Board, last: Option<P
     };
     let mut beam = best(&small);
     let mut all: Vec<Plan> = small.iter().filter(|p| p.each() > EDGE).cloned().collect();
-    // Just what guessing needs, side by side.
-    let light: Vec<(u64, u8, Odds)> = small.iter().map(|p| (p.deal.moves, p.who, p.odds)).collect();
     for _ in 0..STEPS {
         let mut guesses: Vec<(i32, usize, usize)> = Vec::with_capacity(BEAM * small.len());
         for (i, a) in beam.iter().enumerate() {
-            for (j, (moves, with, theirs)) in light.iter().enumerate() {
-                let who = a.who | with;
-                if a.deal.moves & moves != 0 || who.count_ones() as usize > most {
+            for (j, b) in small.iter().enumerate() {
+                let who = a.who | b.who;
+                if a.deal.moves & b.deal.moves != 0 || who.count_ones() as usize > most {
                     continue;
                 }
-                let odds = std::array::from_fn(|p| a.odds[p] + theirs[p]);
-                // A score is never more than the gain itself.
-                if joint(who, &odds) < a.score {
-                    continue;
-                }
+                let odds = std::array::from_fn(|p| a.odds[p] + b.odds[p]);
                 let guess = money.score(who, &odds);
                 if guess >= a.score && guess > 0.0 {
                     // Positive floats sort the same as their bits.
