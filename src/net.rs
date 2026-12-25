@@ -168,6 +168,7 @@ impl Memory {
         self.sums = [[0.0; H1]; MAXP];
         self.seen.fill((0, [0.0; MAXP]));
         self.ways.iter_mut().flatten().for_each(|w| (w.key, w.holds) = (0, 0));
+        self.ways.iter_mut().for_each(|w| w[0].sums = [[0.0; H1]; MAXP]);
     }
 
     pub fn is_for(&self, net: &Net, r: &Rules) -> bool {
@@ -287,13 +288,10 @@ impl Net {
             let way = &mut ways[g][i];
             if way.key != key {
                 (way.part, way.dues) = Board::part(r, s, g);
-                (way.key, way.holds) = (key, 0);
+                (way.key, way.holds, way.sums) = (key, 0, [[0.0; H1]; MAXP]);
                 let Way { sums, holds, .. } = way;
                 group_facts(r, s, g, |p, at| {
-                    if *holds >> p & 1 == 0 {
-                        *holds |= 1 << p;
-                        sums[p] = [0.0; H1];
-                    }
+                    *holds |= 1 << p;
                     add(&mut sums[p], self.row(at));
                 });
             }
@@ -304,10 +302,8 @@ impl Net {
             for p in (0..MAXP).filter(|p| stale >> p & 1 == 1) {
                 let mut sum = [0.0; H1];
                 for (ways, &i) in m.ways.iter().zip(&m.now) {
-                    let way = &ways[i as usize];
-                    if way.holds >> p & 1 == 1 {
-                        add(&mut sum, &way.sums[p]);
-                    }
+                    // Zeros for whoever has nothing there. Adding them beats checking.
+                    add(&mut sum, &ways[i as usize].sums[p]);
                 }
                 m.sums[p] = sum;
             }
