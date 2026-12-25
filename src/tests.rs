@@ -259,7 +259,7 @@ fn remembering_the_last_position_changes_nothing() {
     }
     let mut games = vec![];
     for (i, r) in [official(), rich, official().seat(2)].into_iter().enumerate() {
-        let net = Arc::new(Net::new(i as u64));
+        let net = Arc::new(Net::shaped(i as u64, crate::net::Shape { width: 32, deep: true, shared: true, left: true }));
         let agents = (0..r.players).map(|p| Agent::new(Brain::Net(net.clone()), p, 0.05, Rng::new(p as u64))).collect();
         let mut g = Game::new(&r, agents, Rng::new(9));
         g.trail = Some(vec![]);
@@ -289,7 +289,7 @@ fn gradients_match_finite_differences() {
     s.owner[5] = 0;
     s.pos = [3, 18, 30, 7, 0, 0];
     s.alive[3] = false;
-    let mut net = Net::new(3);
+    let mut net = Net::shaped(3, crate::net::Shape { width: 32, deep: true, shared: true, left: true });
     let mut f = Features::default();
     extract(&r, &s, &mut f);
     let y = [0.2, 0.5, 0.3, 0.0, 0.0, 0.0];

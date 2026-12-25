@@ -2,7 +2,7 @@ use crate::agent::{Agent, Brain, outcome, value};
 use crate::features::{Features, extract};
 use crate::game::Game;
 use crate::haggle::{ASKS, Haggler, Said, TAKE, WEIGHTS};
-use crate::net::{Adam, Net, PARAMS};
+use crate::net::{Adam, Net, PARAMS, Shape};
 use crate::rng::Rng;
 use crate::rules::Rules;
 use crate::search::QUICK;
@@ -52,6 +52,10 @@ pub struct Opts {
     pub patience: f32,
     /// Take the luck of the dice out of what games teach.
     pub luck: bool,
+    /// Shape of a new net.
+    pub shape: Shape,
+    /// Share of games with a hand-written bot in one seat.
+    pub bots: f32,
     /// Nets that show up as an opponent in some of the games.
     pub rivals: Vec<Arc<Net>>,
     /// Games to train for, instead of minutes.
@@ -67,7 +71,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { minutes: 10.0, threads: 1, games: 512, lr: 0.001, lambda: 0.8, explore: 0.01, patience: PATIENCE, luck: false, rivals: vec![], total: None, seed: 1, out: String::new(), tables: vec![2, 3, 4, 5], keep: 0.4, passes: 2.0 }
+        Opts { minutes: 10.0, threads: 1, games: 512, lr: 0.001, lambda: 0.8, explore: 0.01, patience: PATIENCE, luck: false, shape: Shape { width: 32, deep: false, shared: false, left: false }, bots: 0.0, rivals: vec![], total: None, seed: 1, out: String::new(), tables: vec![2, 3, 4, 5], keep: 0.4, passes: 2.0 }
     }
 }
 
@@ -100,17 +104,21 @@ pub(crate) fn self_play(r: &Rules, net: &Arc<Net>, old: &[Arc<Net>], o: &Opts, l
             .collect();
         return learn_from(r, net, agents, !(1 << me), None, o, lambda, rng);
     }
-    let guest = (!old.is_empty() && rng.unit() < 0.2).then(|| (rng.below(r.players), old[rng.below(old.len())].clone()));
+    let guest = if o.bots > 0.0 && rng.unit() < o.bots {
+        Some((rng.below(r.players), Brain::Bot))
+    } else {
+        (!old.is_empty() && rng.unit() < 0.2).then(|| (rng.below(r.players), Brain::Net(old[rng.below(old.len())].clone())))
+    };
     let agents = (0..r.players)
         .map(|p| {
             let brain = match &guest {
                 Some((q, n)) if *q == p => n.clone(),
-                _ => net.clone(),
+                _ => Brain::Net(net.clone()),
             };
-            Agent::new(Brain::Net(brain), p, explore, Rng::new(rng.next()))
+            Agent::new(brain, p, explore, Rng::new(rng.next()))
         })
         .collect();
-    let learns = guest.map_or(u8::MAX, |x: (usize, Arc<Net>)| !(1 << x.0));
+    let learns = guest.map_or(u8::MAX, |x| !(1 << x.0));
     learn_from(r, net, agents, learns, None, o, lambda, rng)
 }
 
@@ -212,6 +220,7 @@ pub(crate) fn learn(r: &Rules, net: &mut Net, avg: &mut Net, adam: &mut Adam, po
             }
             let mut w = shared.write().unwrap();
             Net::finish(&mut sum);
+            sum.iter_mut().zip(&w.mask).for_each(|(g, m)| *g *= m);
             adam.step(&mut w.w, &sum, lr);
             w.refresh();
             for (a, w) in avg.w.iter_mut().zip(&w.w) {
@@ -243,7 +252,7 @@ pub fn duel(r: &Rules, a: &Brain, b: &Brain, games: usize, threads: usize, seed:
 pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
     let tables: Vec<Rules> = o.tables.iter().map(|&n| Rules { max_rolls: CUT, ..r.seat(n) }).collect();
     let fresh_start = start.is_none();
-    let mut net = start.unwrap_or_else(|| Net::new(o.seed));
+    let mut net = start.unwrap_or_else(|| Net::shaped(o.seed, o.shape));
     net.rules = r.id;
     let mut adam = Adam::new(PARAMS);
     let mut talk = Adam::new(WEIGHTS);

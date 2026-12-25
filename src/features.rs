@@ -1,4 +1,4 @@
-use crate::rules::{GROUPS, Rules, SPACES};
+use crate::rules::{GROUPS, Kind, Rules, SPACES};
 use crate::state::{MAXP, NONE, State};
 use crate::variant::Totals;
 
@@ -12,7 +12,11 @@ const PER_GROUP: usize = 7;
 /// Room for a variant's own facts. Zero in a normal game.
 pub const OTHER: usize = GROUP + GROUPS * PER_GROUP;
 pub const EXTRA: usize = 10;
-pub const INPUTS: usize = OTHER + EXTRA;
+/// Houses and hotels the bank has left.
+pub const LEFT: usize = OTHER + EXTRA;
+pub const INPUTS: usize = LEFT + 2;
+/// Facts about one player's stake in one color group, the same list for all.
+pub const STAKE: usize = 24;
 const MAX_ACTIVE: usize = 256;
 
 /// Sparse inputs for one player. Every player goes through the same weights.
@@ -21,11 +25,13 @@ pub struct Active {
     pub n: usize,
     pub at: [u16; MAX_ACTIVE],
     pub val: [f32; MAX_ACTIVE],
+    pub stakes: [[f32; STAKE]; GROUPS],
+    pub groups: usize,
 }
 
 impl Active {
     fn new() -> Self {
-        Active { n: 0, at: [0; MAX_ACTIVE], val: [0.0; MAX_ACTIVE] }
+        Active { n: 0, at: [0; MAX_ACTIVE], val: [0.0; MAX_ACTIVE], stakes: [[0.0; STAKE]; GROUPS], groups: 0 }
     }
     /// Zeros are dropped. No branch, since which ones are zero is hard to guess.
     #[inline(always)]
@@ -200,6 +206,56 @@ pub fn group_facts(r: &Rules, s: &State, g: usize, mut on: impl FnMut(usize, usi
     }
 }
 
+pub fn left(s: &State) -> [f32; 2] {
+    [s.houses as f32 / 32.0, s.hotels as f32 / 12.0]
+}
+
+/// What a group looks like to each player with a piece of it.
+pub fn stakes(r: &Rules, s: &State, g: usize, mut on: impl FnMut(usize, [f32; STAKE])) {
+    let all = &r.groups[g];
+    let n = all.len();
+    let mut held = [0usize; MAXP];
+    let (mut free, mut price, mut land, mut three, mut hotel) = (0, 0.0, 0.0, 0.0, 0.0);
+    let mut now = [0.0f32; MAXP];
+    let (mut clear, mut level) = ([0.0f32; MAXP], [0.0f32; MAXP]);
+    for &sp in all {
+        let b = &r.board[sp];
+        price += b.price as f32;
+        land += r.landing[sp];
+        if b.kind == Kind::Street {
+            three += r.landing[sp] * b.rent[3] as f32;
+            hotel += r.landing[sp] * b.rent[5] as f32;
+        }
+        match s.owner[sp] as usize {
+            o if o < MAXP => held[o] += 1,
+            _ => free += 1,
+        }
+    }
+    for &sp in all {
+        let o = s.owner[sp] as usize;
+        if o < MAXP {
+            now[o] += r.landing[sp] * s.rent_with(r, sp, 7, held[o]) as f32;
+            clear[o] += !s.mort[sp] as u8 as f32;
+            level[o] += s.level[sp] as f32;
+        }
+    }
+    let b = &r.board[all[0]];
+    let yes = |x: bool| x as u8 as f32;
+    let k = n as f32;
+    let owners = held.iter().filter(|&&x| x > 0).count();
+    for p in (0..MAXP).filter(|&p| held[p] > 0) {
+        let mine = held[p];
+        let top = (0..MAXP).filter(|&q| q != p).map(|q| held[q]).max().unwrap();
+        let near = mine + 1 == n;
+        let share = mine as f32 / k;
+        on(p, [
+            1.0, share, yes(mine == n), yes(near), free as f32 / k, yes(near && free == 1), yes(near && free == 0), top as f32 / k,
+            (owners - 1) as f32 / 2.0, clear[p] / k, level[p] / k / 5.0, yes(level[p] >= 3.0 * k), price / k / 400.0, b.house as f32 / 200.0, land * 10.0, now[p] / 20.0,
+            three / 50.0, hotel / 80.0, yes(b.kind == Kind::Rail), yes(b.kind == Kind::Utility), k / 4.0, yes(near) * three / 50.0, k * 3.0 * b.house as f32 / 1000.0, share * three / 50.0,
+        ]);
+    }
+}
+
 /// Where a player is, as an input.
 pub fn place(s: &State, p: usize) -> usize {
     POS + s.pos[p] as usize
@@ -335,11 +391,17 @@ pub fn extract(r: &Rules, s: &State, f: &mut Features) {
     f.alive = s.alive;
     for a in &mut f.of {
         a.n = 0;
+        a.groups = 0;
     }
     let mut b = Board::default();
     b.update(r, s);
     for g in 0..r.groups.len() {
         group_facts(r, s, g, |p, at| f.of[p].push(at, 1.0));
+        stakes(r, s, g, |p, x| {
+            let a = &mut f.of[p];
+            a.stakes[a.groups] = x;
+            a.groups += 1;
+        });
     }
     let mut x = [[0.0; SCALARS]; MAXP];
     numbers(r, s, &b, &mut x);
@@ -352,6 +414,9 @@ pub fn extract(r: &Rules, s: &State, f: &mut Features) {
         a.push(place(s, p), 1.0);
         for (i, &x) in extra.iter().flat_map(|e| e[p].iter().enumerate()) {
             a.push(OTHER + i, x);
+        }
+        for (i, x) in left(s).into_iter().enumerate() {
+            a.push(LEFT + i, x);
         }
     }
 }
