@@ -225,6 +225,9 @@ impl Rules {
                 tax: s.amount,
             });
         }
+        if let Some(g) = groups.iter().position(|g| g.len() > crate::features::GROUP_MOST) {
+            return Err(format!("{} has more than {} spaces", group_names[g], crate::features::GROUP_MOST));
+        }
         if groups.len() > GROUPS {
             return Err(format!("at most {GROUPS} groups"));
         }
