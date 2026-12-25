@@ -156,7 +156,8 @@ pub fn main_with(rules: impl Fn(&str) -> Result<Rules, String>, net: impl Fn(&st
 }
 
 fn run(c: Cli, rules: impl Fn(&str) -> Result<Rules, String>, own: impl Fn(&str) -> Option<Result<Net, String>>) -> Result<(), String> {
-    if !std::path::Path::new(&c.config).exists() {
+    // A variant can take a few files, or changes to one.
+    if !std::path::Path::new(c.config.split(' ').next().unwrap()).exists() {
         return Err(format!("no {}. Start with: cp config.example.toml config.toml", c.config));
     }
     let mut r = rules(&c.config)?;
