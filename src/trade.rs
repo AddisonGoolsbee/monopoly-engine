@@ -40,7 +40,7 @@ pub fn tradeable(r: &Rules, s: &State, p: usize) -> u64 {
     let mut m = 0;
     if r.allows(TradeItem::Property) {
         for sp in s.owned(p) {
-            if !s.built(r, r.board[sp].group) {
+            if !s.locked(r, sp) {
                 m |= 1 << sp;
             }
         }
@@ -114,7 +114,7 @@ impl Deal {
             }
             t.owner[x] = to;
             if t.mort[x] {
-                t.cash[to as usize] -= r.board[x].buyback() - r.board[x].mortgage;
+                t.cash[to as usize] -= r.variant.interest(r, s, x);
             }
         }
         if t.cash.iter().any(|&c| c < 0) {

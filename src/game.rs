@@ -6,6 +6,7 @@ use crate::rules::{Card, Heir, Kind, Rules, SPACES, TradeItem};
 use crate::state::{DRAW, Debt, MAXP, NONE, POT, State};
 use crate::search::{Book, fee};
 use crate::trade::{Deal, seats};
+use crate::variant::Walk;
 use std::sync::Arc;
 
 #[derive(Default, Clone)]
@@ -39,6 +40,8 @@ pub struct Game<'a> {
     pub luck: Option<(Arc<Net>, [f32; MAXP])>,
     /// False when the last risky choice went wrong.
     pub lucky: bool,
+    /// Is this turn going on after doubles?
+    pub again: bool,
     /// Did this landing get them the deed?
     pub bought: bool,
     /// The choices on offer. Fill it, then `ask`.
@@ -82,6 +85,7 @@ impl<'a> Game<'a> {
             luck: None,
             rng,
             lucky: true,
+            again: false,
             bought: false,
             decks,
             opts: Vec::with_capacity(64),
@@ -173,6 +177,7 @@ impl<'a> Game<'a> {
             dice: self.dice.clone(),
             luck: self.luck.clone(),
             lucky: self.lucky,
+            again: self.again,
             bought: self.bought,
             opts: Vec::with_capacity(64),
             decks: self.decks.clone(),
@@ -185,6 +190,7 @@ impl<'a> Game<'a> {
         loop {
             self.s.next = p as u8;
             self.mark();
+            self.again = doubles > 0;
             self.r.variant.turn(self, p);
             if self.s.over() || self.s.next != p as u8 {
                 return;
@@ -192,6 +198,10 @@ impl<'a> Game<'a> {
             self.trading(p);
             self.manage(p, true);
             if self.s.over() || self.s.next != p as u8 {
+                return;
+            }
+            self.r.variant.before_roll(self, p);
+            if self.s.over() || !self.s.alive[p] {
                 return;
             }
             self.mark();
@@ -205,9 +215,13 @@ impl<'a> Game<'a> {
             }
 
             self.s.rolls += 1;
-            let (a, b) = (self.dice.die(), self.dice.die());
+            let walk = self.r.variant.walk(&self.s, p);
+            let (a, b) = (self.dice.die(), if walk.one_die { 0 } else { self.dice.die() });
             self.event(p, Event::Rolled(a, b));
-            self.count_luck(p, a + b, a == b);
+            if walk == Walk::default() {
+                self.count_luck(p, a + b, a == b);
+            }
+            self.r.variant.rolled(self, p, a, b);
             let mut again = a == b;
             self.s.next = self.s.after(p) as u8;
             if self.s.jail[p] > 0 {
@@ -225,7 +239,11 @@ impl<'a> Game<'a> {
                 }
                 self.s.next = p as u8;
             }
-            self.advance(p, a + b);
+            if walk.back {
+                self.back_up(p, a + b);
+            } else {
+                self.advance(p, a + b);
+            }
             self.land(p, (a + b) as i32, None);
             if self.s.over() {
                 return;
@@ -284,7 +302,7 @@ impl<'a> Game<'a> {
                 s.pot = 0;
                 None
             }
-            Kind::Tax => Some((b.tax, if r.free_parking_pot { POT } else { NONE })),
+            Kind::Tax => Some((b.tax, if r.variant.pot(r, &s) { POT } else { NONE })),
             Kind::Street | Kind::Rail | Kind::Utility if s.owner[sp] != NONE && s.owner[sp] as usize != p && !s.mort[sp] => Some((s.rent(r, sp, steps as i32), s.owner[sp])),
             _ => None,
         };
@@ -427,9 +445,26 @@ impl<'a> Game<'a> {
         }
     }
 
+    /// Moves backward. Passing GO pays nothing, landing on it does.
+    fn back_up(&mut self, p: usize, steps: usize) {
+        self.s.pos[p] = ((self.s.pos[p] as usize + SPACES - steps) % SPACES) as u8;
+        if self.s.pos[p] == 0 {
+            self.s.cash[p] += self.r.variant.salary(self.r, &mut self.s, p, true);
+            self.s.check_win(self.r);
+        }
+    }
+
     /// Takes a payment, forced sales and all. Trading is still open to the debtor.
     pub fn charge(&mut self, p: usize, amount: i32, to: u8) {
+        self.owe(p, amount, to, false);
+    }
+
+    fn owe(&mut self, p: usize, amount: i32, to: u8, repairs: bool) {
         if amount <= 0 || self.s.over() {
+            return;
+        }
+        let amount = self.r.variant.owes(self, p, amount, to, repairs);
+        if amount <= 0 || self.s.over() || !self.s.alive[p] {
             return;
         }
         self.s.debt = Debt { who: p as u8, to, amount };
@@ -451,17 +486,35 @@ impl<'a> Game<'a> {
         let broke = self.s.settle(self.r);
         self.event(p, Event::Paid(amount, to));
         if broke {
-            self.event(p, Event::Broke);
-            if self.r.bankrupt_deeds == Heir::Auction {
-                for sp in had {
-                    if self.s.over() {
-                        return;
-                    }
-                    let from = self.s.after(p);
-                    self.sell_off(from, sp, 10);
+            self.gone(p, had);
+        }
+    }
+
+    fn gone(&mut self, p: usize, had: Vec<usize>) {
+        self.event(p, Event::Broke);
+        if self.r.variant.heir(self.r, &self.s) == Heir::Auction {
+            for sp in had {
+                if self.s.over() {
+                    return;
                 }
+                let from = self.s.after(p);
+                self.sell_off(from, sp, 10);
             }
         }
+    }
+
+    /// `p` gives up. The bank takes their cash and houses.
+    pub fn quit(&mut self, p: usize) {
+        for g in 0..self.r.groups.len() {
+            while let Some(sp) = self.s.sell_spot(self.r, p, g) {
+                self.s.sell(self.r, sp);
+            }
+        }
+        let had: Vec<usize> = self.s.owned(p).collect();
+        self.s.cash[p] = 0;
+        self.s.bankrupt(self.r, p, NONE);
+        self.s.check_win(self.r);
+        self.gone(p, had);
     }
 
     pub fn land(&mut self, p: usize, dice: i32, card: Option<Card>) {
@@ -469,11 +522,15 @@ impl<'a> Game<'a> {
             return;
         }
         let r = self.r;
+        r.variant.arrives(self, p);
+        if self.s.over() {
+            return;
+        }
         let sp = self.s.pos[p] as usize;
         let b = &r.board[sp];
         self.bought = false;
         self.event(p, Event::Landed(sp));
-        let pot = if r.free_parking_pot { POT } else { NONE };
+        let pot = if r.variant.pot(r, &self.s) { POT } else { NONE };
         match b.kind {
             Kind::Go | Kind::Jail => {}
             Kind::Parking => {
@@ -512,7 +569,7 @@ impl<'a> Game<'a> {
             self.bought = true;
             return;
         }
-        if matches!(self.ask(p, false), Act::Decline(_)) && r.auction {
+        if matches!(self.ask(p, false), Act::Decline(_)) && r.variant.auctions(r, &self.s) {
             self.sell_off(p, sp, r.variant.auction_from(r, sp));
         }
         self.bought = self.s.owns(p, sp);
@@ -529,11 +586,13 @@ impl<'a> Game<'a> {
         t.cash[p] -= r.board[sp].price;
         t.owner[sp] = p as u8;
         let Some(net) = self.agents[p].net() else { return false };
-        let alone = self.opts.iter().map(|o| guess(&net, r, &o.state)).max_by(|a, b| a[p].total_cmp(&b[p])).unwrap();
+        let see = |s: &State, me: usize| r.variant.seen(s, me);
+        let seen = see(&t, p);
+        let alone = self.opts.iter().map(|o| guess(&net, r, &see(&o.state, p))).max_by(|a, b| a[p].total_cmp(&b[p])).unwrap();
         let mut best: Option<(f32, Deal)> = None;
         for q in self.s.players().filter(|&q| q != p) {
             let deal = Deal::EMPTY.send(sp, p, q);
-            if let Some((gain, pay)) = fee(&net, r, &t, &alone, &deal, p, q)
+            if let Some((gain, pay)) = fee(&net, r, &seen, &alone, &deal, p, q)
                 && best.as_ref().is_none_or(|b| gain > b.0)
             {
                 best = Some((gain, deal.pay(q, p, pay)));
@@ -544,8 +603,8 @@ impl<'a> Game<'a> {
         let after = deal.apply(r, &t).unwrap();
         // The buyer checks it with their own net.
         let Some(theirs) = self.agents[q].net() else { return false };
-        let alone = self.opts.iter().map(|o| guess(&theirs, r, &o.state)).max_by(|a, b| a[p].total_cmp(&b[p])).unwrap();
-        if guess(&theirs, r, &after)[q] - alone[q] < EDGE {
+        let alone = self.opts.iter().map(|o| guess(&theirs, r, &see(&o.state, q))).max_by(|a, b| a[p].total_cmp(&b[p])).unwrap();
+        if guess(&theirs, r, &see(&after, q))[q] - alone[q] < EDGE {
             return false;
         }
         self.event(p, Event::BuysFor(&deal));
@@ -651,7 +710,7 @@ impl<'a> Game<'a> {
                     l => l as i32 * c.per_house,
                 })
                 .sum();
-            self.charge(p, due, pot);
+            self.owe(p, due, pot, true);
         }
     }
 }

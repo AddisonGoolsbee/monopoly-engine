@@ -68,23 +68,21 @@ pub fn manage(r: &Rules, s: &State, p: usize, before_roll: bool, out: &mut Vec<O
             add(Act::UseJailCard, t);
         }
         let fine = r.variant.jail_fine(r, s, p);
-        if s.cash[p] >= fine && r.variant.pays_first(s, p) {
-            let mut t = *s;
-            t.cash[p] -= fine;
+        let mut t = *s;
+        if r.variant.pays_first(s, p) && r.variant.pay_jail(r, &mut t, p, fine) {
             t.jail[p] = 0;
-            if r.free_parking_pot {
-                t.pot += fine;
-            }
             add(Act::PayJail, t);
         }
     }
+    let joins = r.variant.joins(r, s);
     for g in 0..r.groups.len() {
-        if s.has_set(r, p, g) && r.board[r.groups[g][0]].kind == Kind::Street {
+        let set = s.has_set(r, p, g);
+        if (set || r.groups[g].iter().any(|&i| joins >> i & 1 == 1 && s.owns(p, i))) && r.board[r.groups[g][0]].kind == Kind::Street {
             let mut t = *s;
             for &sp in &r.groups[g] {
-                if t.mort[sp] {
+                if set && t.mort[sp] && r.variant.can_buy_back(s, sp) {
                     t.mort[sp] = false;
-                    t.cash[p] -= r.board[sp].buyback();
+                    t.cash[p] -= r.buyback(s, sp);
                 }
             }
             let mut n = 0;
@@ -109,7 +107,7 @@ pub fn manage(r: &Rules, s: &State, p: usize, before_roll: bool, out: &mut Vec<O
             }
             let mut t = *s;
             let mut n = 0;
-            while let Some(sp) = t.sell_spot(r, g) {
+            while let Some(sp) = t.sell_spot(r, p, g) {
                 t.sell(r, sp);
                 n += 1;
                 if n == 1 || n % r.groups[g].len() == 0 {
@@ -123,10 +121,10 @@ pub fn manage(r: &Rules, s: &State, p: usize, before_roll: bool, out: &mut Vec<O
             continue;
         }
         if s.mort[sp] {
-            if s.cash[p] >= r.board[sp].buyback() {
+            if s.cash[p] >= r.buyback(s, sp) && r.variant.can_buy_back(s, sp) {
                 let mut t = *s;
                 t.mort[sp] = false;
-                t.cash[p] -= r.board[sp].buyback();
+                t.cash[p] -= r.buyback(s, sp);
                 add(Act::Unmortgage(sp), t);
             }
         } else if s.can_mortgage(r, sp) {
@@ -141,15 +139,13 @@ pub fn manage(r: &Rules, s: &State, p: usize, before_roll: bool, out: &mut Vec<O
 pub fn liquidate(r: &Rules, s: &State, p: usize, out: &mut Vec<Opt>) {
     out.clear();
     for g in 0..r.groups.len() {
-        if let Some(sp) = s.sell_spot(r, g) {
-            if s.owns(p, sp) {
-                let mut t = *s;
-                t.sell(r, sp);
-                out.push(Opt::new(Act::Sell { group: g, houses: 1 }, t));
-            }
+        if let Some(sp) = s.sell_spot(r, p, g) {
+            let mut t = *s;
+            t.sell(r, sp);
+            out.push(Opt::new(Act::Sell { group: g, houses: 1 }, t));
         } else {
             for &sp in &r.groups[g] {
-                if s.owns(p, sp) && !s.mort[sp] {
+                if s.owns(p, sp) && s.can_mortgage(r, sp) {
                     let mut t = *s;
                     t.mortgage(r, sp);
                     out.push(Opt::new(Act::Mortgage(sp), t));

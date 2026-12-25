@@ -4,7 +4,8 @@ pub const MAXP: usize = 6;
 pub const NONE: u8 = 255;
 pub const POT: u8 = 254;
 pub const DRAW: u8 = 253;
-pub const TAGS: usize = 3;
+pub const TAGS: usize = 12;
+pub const TABLE: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Debt {
@@ -36,6 +37,8 @@ pub struct State {
     pub debt: Debt,
     /// Free for a variant to count things in.
     pub tags: [[u8; TAGS]; MAXP],
+    /// The same, for the whole table.
+    pub table: [u8; TABLE],
 }
 
 impl State {
@@ -58,6 +61,7 @@ impl State {
             rolls: 0,
             debt: Debt::default(),
             tags: [[0; TAGS]; MAXP],
+            table: [0; TABLE],
         }
     }
 
@@ -68,7 +72,7 @@ impl State {
             let x = (h[0] ^ a) as u128 * (h[1] ^ b) as u128;
             h = [x as u64 ^ b.rotate_left(29), (x >> 64) as u64 ^ a];
         };
-        let State { np, next, winner, alive, cash, pos, jail, jail_cards, owner, level, mort, pot, houses, hotels, rolls, debt, tags } = *self;
+        let State { np, next, winner, alive, cash, pos, jail, jail_cards, owner, level, mort, pot, houses, hotels, rolls, debt, tags, table } = *self;
         let word = |b: &[u8]| b.iter().fold(0u64, |a, &b| a << 8 | b as u64);
         let mort = mort.map(|x| x as u8);
         for ((a, b), c) in owner.as_chunks::<8>().0.iter().zip(level.as_chunks::<8>().0).zip(mort.as_chunks::<8>().0) {
@@ -80,9 +84,11 @@ impl State {
         }
         mix(word(&pos) << 16 | word(&jail_cards), word(&jail) << 16 | word(&[next, winner]));
         mix(word(&alive.map(|x| x as u8)) << 8 | np as u64, word(&[houses as u8, hotels as u8, debt.who, debt.to]) | (debt.amount as u32 as u64) << 32);
-        for t in tags.as_chunks::<2>().0 {
-            mix(word(&t[0]), word(&t[1]));
+        let (tags, rest) = tags.as_flattened().as_chunks::<16>();
+        for t in tags {
+            mix(word(&t[..8]), word(&t[8..]));
         }
+        mix(word(rest), word(&table));
         (h[0] ^ h[1].rotate_left(32)).max(1)
     }
 
@@ -123,13 +129,18 @@ impl State {
     pub fn rent(&self, r: &Rules, sp: usize, dice: i32) -> i32 {
         match self.owner[sp] {
             NONE => 0,
-            o => self.rent_with(r, sp, dice, self.in_group(r, o as usize, r.board[sp].group)),
+            o => self.rent_with(r, sp, dice, self.in_group(r, o as usize, r.board[sp].group), self.joined(r, sp)),
         }
+    }
+
+    /// Does a variant count this deed as part of a set, whoever has the rest of its group?
+    pub fn joined(&self, r: &Rules, sp: usize) -> bool {
+        r.variant.joins(r, self) >> sp & 1 == 1
     }
 
     /// Rent when the owner is known to hold `held` of the group.
     #[inline(always)]
-    pub fn rent_with(&self, r: &Rules, sp: usize, dice: i32, held: usize) -> i32 {
+    pub fn rent_with(&self, r: &Rules, sp: usize, dice: i32, held: usize, joined: bool) -> i32 {
         if self.mort[sp] {
             return 0;
         }
@@ -137,7 +148,7 @@ impl State {
         match s.kind {
             Kind::Street => {
                 let l = self.level[sp] as usize;
-                if l == 0 && held == r.groups[s.group].len() { 2 * s.rent[0] } else { s.rent[l] }
+                if l == 0 && (joined || held == r.groups[s.group].len()) { 2 * s.rent[0] } else { s.rent[l] }
             }
             Kind::Rail => s.rent[held - 1],
             Kind::Utility => s.rent[held - 1] * dice,
@@ -171,7 +182,12 @@ impl State {
     }
 
     pub fn can_mortgage(&self, r: &Rules, sp: usize) -> bool {
-        r.board[sp].ownable() && !self.mort[sp] && !self.built(r, r.board[sp].group)
+        r.board[sp].ownable() && !self.mort[sp] && !self.locked(r, sp)
+    }
+
+    /// Its owner has houses on the set it's in, so it can't be mortgaged or traded.
+    pub fn locked(&self, r: &Rules, sp: usize) -> bool {
+        r.groups[r.board[sp].group].iter().any(|&i| self.level[i] > 0 && self.owner[i] == self.owner[sp]) || r.variant.locks(r, self, sp)
     }
 
     pub fn mortgage(&mut self, r: &Rules, sp: usize) {
@@ -182,10 +198,18 @@ impl State {
     /// The next street a house goes on, following even building and bank stock.
     pub fn build_spot(&self, r: &Rules, p: usize, g: usize) -> Option<usize> {
         let set = &r.groups[g];
-        if r.board[set[0]].kind != Kind::Street || !self.has_set(r, p, g) || set.iter().any(|&i| self.mort[i]) {
+        if r.board[set[0]].kind != Kind::Street {
             return None;
         }
-        let sp = *set.iter().rev().min_by_key(|&&i| self.level[i])?;
+        let sp = if self.has_set(r, p, g) {
+            if set.iter().any(|&i| self.mort[i]) {
+                return None;
+            }
+            *set.iter().rev().min_by_key(|&&i| self.level[i])?
+        } else {
+            let joins = r.variant.joins(r, self);
+            set.iter().rev().copied().filter(|&i| joins >> i & 1 == 1 && self.owns(p, i) && r.variant.may_build(r, self, i)).min_by_key(|&i| self.level[i])?
+        };
         match self.level[sp] {
             0..=3 if self.houses > 0 => Some(sp),
             4 if self.hotels > 0 => Some(sp),
@@ -204,8 +228,8 @@ impl State {
         self.cash[self.owner[sp] as usize] -= r.board[sp].house;
     }
 
-    pub fn sell_spot(&self, r: &Rules, g: usize) -> Option<usize> {
-        r.groups[g].iter().copied().filter(|&i| self.level[i] > 0).max_by_key(|&i| self.level[i])
+    pub fn sell_spot(&self, r: &Rules, p: usize, g: usize) -> Option<usize> {
+        r.groups[g].iter().copied().filter(|&i| self.level[i] > 0 && self.owns(p, i)).max_by_key(|&i| self.level[i])
     }
 
     /// Sells one level. A hotel falls further when the bank is short of houses.
@@ -230,15 +254,15 @@ impl State {
             return None;
         }
         let set = held == r.groups[g].len() && r.board[r.groups[g][0]].kind == Kind::Street;
-        if set && let Some(sp) = self.sell_spot(r, g) {
+        if let Some(sp) = self.sell_spot(r, p, g) {
             let s = &r.board[sp];
             let l = self.level[sp] as usize;
             return Some(((s.rent[l] - s.rent[l - 1]) as f32 * r.landing[sp] / (s.house as f32 / 2.0), sp, true));
         }
         let mut best: Option<(f32, usize, bool)> = None;
         for &sp in &r.groups[g] {
-            if self.owns(p, sp) && !self.mort[sp] {
-                let loss = self.rent_with(r, sp, 7, held) as f32 * r.landing[sp] / r.board[sp].mortgage as f32 * if set { 4.0 } else { 1.0 };
+            if self.owns(p, sp) && !self.mort[sp] && !r.variant.locks(r, self, sp) {
+                let loss = self.rent_with(r, sp, 7, held, false) as f32 * r.landing[sp] / r.board[sp].mortgage as f32 * if set { 4.0 } else { 1.0 };
                 if best.is_none_or(|b| loss < b.0) {
                     best = Some((loss, sp, false));
                 }
@@ -270,6 +294,12 @@ impl State {
             } else {
                 self.mortgage(r, sp);
             }
+            if r.variant.joins(r, self) != 0 {
+                for g in (0..r.groups.len()).filter(|&g| Some(g) != protect) {
+                    offers[g] = self.cheapest(r, p, g);
+                }
+                continue;
+            }
             let g = r.board[sp].group;
             offers[g] = self.cheapest(r, p, g);
         }
@@ -300,13 +330,13 @@ impl State {
         !ok
     }
 
-    fn bankrupt(&mut self, r: &Rules, p: usize, to: u8) {
+    pub fn bankrupt(&mut self, r: &Rules, p: usize, to: u8) {
         self.alive[p] = false;
         self.jail[p] = 0;
         if self.next == p as u8 {
             self.next = self.after(p) as u8;
         }
-        let heir = if (to as usize) < MAXP && r.bankrupt_deeds == Heir::Creditor { to } else { NONE };
+        let heir = if (to as usize) < MAXP && r.variant.heir(r, self) == Heir::Creditor { to } else { NONE };
         for sp in 0..SPACES {
             if self.owner[sp] == p as u8 {
                 self.owner[sp] = heir;
@@ -339,7 +369,7 @@ impl State {
         for sp in 0..SPACES {
             if self.level[sp] > 0 {
                 let g = r.board[sp].group;
-                if self.owner[sp] == NONE || !self.has_set(r, self.owner[sp] as usize, g) || self.mort[sp] {
+                if self.owner[sp] == NONE || !(self.has_set(r, self.owner[sp] as usize, g) || self.joined(r, sp)) || self.mort[sp] {
                     return Err(format!("houses on {} without a clean set", r.board[sp].name));
                 }
             }

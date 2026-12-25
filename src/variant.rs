@@ -4,7 +4,7 @@
 use crate::features::EXTRA;
 use crate::game::Game;
 use crate::options::{Act, Opt};
-use crate::rules::Rules;
+use crate::rules::{Heir, Rules};
 use crate::state::{MAXP, NONE, POT, State};
 
 /// Added up already, by player.
@@ -13,6 +13,12 @@ pub struct Totals {
     pub worth: [i32; MAXP],
     /// What selling every house and mortgaging every deed would bring in.
     pub raise: [i32; MAXP],
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Walk {
+    pub one_die: bool,
+    pub back: bool,
 }
 
 pub trait Variant: Send + Sync {
@@ -24,6 +30,27 @@ pub trait Variant: Send + Sync {
 
     /// More choices for the menu `p` gets before rolling.
     fn moves(&self, _r: &Rules, _s: &State, _p: usize, _out: &mut Vec<Opt>) {}
+
+    /// `p` is done trading and building and is about to roll.
+    fn before_roll(&self, _g: &mut Game, _p: usize) {}
+
+    /// How `p` moves this turn.
+    fn walk(&self, _s: &State, _p: usize) -> Walk {
+        Walk::default()
+    }
+
+    /// The dice are down and nobody has moved. With one die, `b` is 0.
+    fn rolled(&self, _g: &mut Game, _p: usize, _a: usize, _b: usize) {}
+
+    /// `p` is on a space and hasn't dealt with it yet. Moving them moves where
+    /// they land.
+    fn arrives(&self, _g: &mut Game, _p: usize) {}
+
+    /// What `p` still has to pay of what they owe, after anyone else chips in.
+    /// `repairs` is a card that charges by the house.
+    fn owes(&self, _g: &mut Game, _p: usize, amount: i32, _to: u8, _repairs: bool) -> i32 {
+        amount
+    }
 
     /// Money for passing or landing on GO.
     fn salary(&self, r: &Rules, _s: &mut State, _p: usize, landed: bool) -> i32 {
@@ -40,13 +67,25 @@ pub trait Variant: Send + Sync {
         r.jail_fine
     }
 
+    /// Takes the cost of leaving jail. False if it can't be paid.
+    fn pay_jail(&self, r: &Rules, s: &mut State, p: usize, fine: i32) -> bool {
+        if s.cash[p] < fine {
+            return false;
+        }
+        s.cash[p] -= fine;
+        if self.pot(r, s) {
+            s.pot += fine;
+        }
+        true
+    }
+
     /// `p` is in jail and didn't roll doubles. True if that ends the turn.
     fn stuck(&self, g: &mut Game, p: usize) -> bool {
         if g.s.jail[p] < g.r.jail_turns {
             g.s.jail[p] += 1;
             return true;
         }
-        g.charge(p, g.r.jail_fine, if g.r.free_parking_pot { POT } else { NONE });
+        g.charge(p, g.r.jail_fine, if self.pot(g.r, &g.s) { POT } else { NONE });
         g.s.over() || !g.s.alive[p]
     }
 
@@ -57,6 +96,57 @@ pub trait Variant: Send + Sync {
 
     /// `p` has landed and dealt with the space.
     fn landed(&self, _g: &mut Game, _p: usize, _dice: i32) {}
+
+    /// Do fees go to whoever lands on Free Parking?
+    fn pot(&self, r: &Rules, _s: &State) -> bool {
+        r.free_parking_pot
+    }
+
+    /// Does a deed nobody buys get auctioned?
+    fn auctions(&self, r: &Rules, _s: &State) -> bool {
+        r.auction
+    }
+
+    /// Where a bankrupt player's deeds go.
+    fn heir(&self, r: &Rules, _s: &State) -> Heir {
+        r.bankrupt_deeds
+    }
+
+    /// What paying off a mortgage costs on top of it.
+    fn interest(&self, r: &Rules, _s: &State, sp: usize) -> i32 {
+        r.board[sp].interest()
+    }
+
+    /// Can the owner pay off this mortgage?
+    fn can_buy_back(&self, _s: &State, _sp: usize) -> bool {
+        true
+    }
+
+    /// Deeds that count as part of a full set without having the whole group,
+    /// one bit each. Runs for every position.
+    fn joins(&self, _r: &Rules, _s: &State) -> u64 {
+        0
+    }
+
+    /// Can a deed from `joins` get a house now?
+    fn may_build(&self, _r: &Rules, _s: &State, _sp: usize) -> bool {
+        true
+    }
+
+    /// Is this deed stuck because of houses on others it's joined with?
+    fn locks(&self, _r: &Rules, _s: &State, _sp: usize) -> bool {
+        false
+    }
+
+    /// Do players know things the others don't?
+    fn hides(&self) -> bool {
+        false
+    }
+
+    /// The position with everything `me` doesn't know blanked out.
+    fn seen(&self, s: &State, _me: usize) -> State {
+        *s
+    }
 
     /// Lowest bid in an auction.
     fn auction_from(&self, _r: &Rules, _sp: usize) -> i32 {

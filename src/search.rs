@@ -106,8 +106,9 @@ fn slope(x: f32) -> f32 {
     x.clamp(0.00005, 0.003)
 }
 
-/// Which net found the deals, and whether a debt was due.
-type Owner = (usize, bool);
+/// Which net found the deals, whether a debt was due, and who's looking when
+/// players see different things.
+type Owner = (usize, bool, usize);
 
 #[derive(PartialEq, Clone)]
 struct Board {
@@ -158,7 +159,7 @@ impl Book {
     pub fn leads(&mut self, net: &Net, r: &Rules, s: &State, me: usize, with: u8) -> Vec<Plan> {
         let refused = self.refused(s);
         let compare = self.effort.compare;
-        self.deals(net, r, s)
+        self.deals(net, r, s, me)
             .iter()
             .filter(|p| p.who >> me & 1 == 1 && p.who & !with == 0 && !refused.iter().any(|d| d.same_assets(&p.deal)))
             .take(compare)
@@ -171,17 +172,17 @@ impl Book {
     pub fn elsewhere(&mut self, net: &Net, r: &Rules, s: &State, me: usize, who: u8) -> [f32; 2] {
         let refused = self.refused(s);
         let (mine, them) = (1u8 << me, who & !(1 << me));
-        let good = self.deals(net, r, s);
+        let good = self.deals(net, r, s, me);
         [(mine, them), (them, mine)].map(|(has, not)| {
             let p = good.iter().find(|p| p.who & has != 0 && p.who & not == 0 && !refused.iter().any(|d| d.same_assets(&p.deal)));
             p.map_or(0.0, Plan::each)
         })
     }
 
-    fn deals(&mut self, net: &Net, r: &Rules, s: &State) -> &[Plan] {
+    fn deals(&mut self, net: &Net, r: &Rules, s: &State, me: usize) -> &[Plan] {
         let built = (0..r.groups.len()).fold(0, |m, g| m | (s.built(r, g) as u16) << g);
         let board = Board { owner: s.owner, built, cards: s.jail_cards, alive: s.alive, debt: s.debt };
-        let of = (net as *const Net as usize, s.debt.amount > 0);
+        let of = (net as *const Net as usize, s.debt.amount > 0, if r.variant.hides() { me } else { MAXP });
         let old = self.pages.iter().position(|p| p.of == of);
         if let Some(i) = old {
             let p = &self.pages[i];
@@ -414,7 +415,7 @@ pub fn price(a: &Ask, before: &Odds, deal: &Deal, who: u8, mut paid: Odds, mut w
     }
     let mut purse = s.cash;
     for x in bits(deal.moves).filter(|&x| x < SPACES && s.mort[x]) {
-        purse[deal.to[x] as usize] -= r.board[x].buyback() - r.board[x].mortgage;
+        purse[deal.to[x] as usize] -= r.variant.interest(r, s, x);
     }
     let mut last: Option<(Odds, Odds)> = None;
     let mut best: Option<(f32, Priced)> = None;

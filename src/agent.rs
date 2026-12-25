@@ -107,6 +107,15 @@ pub fn worth(net: &Net, r: &Rules, o: &Opt) -> [f32; MAXP] {
     std::array::from_fn(|i| v[i] + x.0 * (bad[i] - v[i]))
 }
 
+/// `worth` going by what `me` can see.
+pub fn worth_to(net: &Net, r: &Rules, o: &Opt, me: usize) -> [f32; MAXP] {
+    if !r.variant.hides() {
+        return worth(net, r, o);
+    }
+    let see = |s: &State| r.variant.seen(s, me);
+    worth(net, r, &Opt { act: o.act, state: see(&o.state), risk: o.risk.as_ref().map(|x| Box::new((x.0, see(&x.1)))) })
+}
+
 pub fn outcome(s: &State) -> [f32; MAXP] {
     let mut v = [0.0; MAXP];
     if s.winner == DRAW {
@@ -168,7 +177,7 @@ impl Agent {
                     if self.habit.is_some_and(|h| if h.always { forced && !(h.is)(&o.act) } else { (h.is)(&o.act) }) {
                         continue;
                     }
-                    let mut v = worth(net, r, o)[p];
+                    let mut v = worth_to(net, r, o, p)[p];
                     if let Act::Build { group, .. } = o.act {
                         tops[group] = tops[group].max(v);
                         // Past the best size, even bigger ones are rarely better.
@@ -205,6 +214,7 @@ impl Agent {
                 if self.rng.unit() < self.wild {
                     return self.random_deal(r, s);
                 }
+                let s = &r.variant.seen(s, me);
                 let with = s.players().fold(0, |m, p| m | 1 << p) & !no;
                 let leads = book.leads(&net, r, s, me, with);
                 let top = leads.first()?;
@@ -229,6 +239,7 @@ impl Agent {
                 if bot_gain(r, s, deal, me) > 0.0 { Reply::Accept } else { Reply::Reject }
             }
             Brain::Net(net) => {
+                let s = &r.variant.seen(s, me);
                 let Some(t) = deal.apply(r, s) else { return Reply::Reject };
                 let who = deal.members();
                 let v0 = guess(&net, r, s);

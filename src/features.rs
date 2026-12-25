@@ -1,6 +1,6 @@
 use crate::rules::{GROUPS, Rules, SPACES};
 use crate::state::{MAXP, NONE, State};
-use crate::variant::Totals;
+use crate::variant::{Totals, Walk};
 
 pub const SCALARS: usize = 28;
 const POS: usize = SCALARS;
@@ -11,7 +11,9 @@ const GROUP: usize = LEVEL + SPACES * 5;
 const PER_GROUP: usize = 7;
 /// Room for a variant's own facts. Zero in a normal game.
 pub const OTHER: usize = GROUP + GROUPS * PER_GROUP;
-pub const EXTRA: usize = 10;
+pub const EXTRA: usize = 58;
+/// The first few, always added up. The rest are skipped when they're all zero.
+pub const FEW: usize = 10;
 pub const INPUTS: usize = OTHER + EXTRA;
 const MAX_ACTIVE: usize = 256;
 
@@ -56,6 +58,16 @@ const ROLL: [f32; REACH] = {
     let mut i = 0;
     while i < 11 {
         p[i] = (6 - if i > 5 { i - 5 } else { 5 - i }) as f32 / 36.0;
+        i += 1;
+    }
+    p
+};
+/// Odds of rolling 1 to 6 with one die.
+const ONE_DIE: [f32; REACH] = {
+    let mut p = [0.0; REACH];
+    let mut i = 0;
+    while i < 6 {
+        p[i] = 1.0 / 6.0;
         i += 1;
     }
     p
@@ -132,17 +144,19 @@ impl Default for Board {
 impl Board {
     /// Catches up with `s`. Returns the groups that changed, one bit each.
     pub fn update(&mut self, r: &Rules, s: &State) -> u32 {
-        self.update_with(r, s, |g| Self::part(r, s, g))
+        let joins = r.variant.joins(r, s);
+        self.update_with(r, s, joins, |g| Self::part(r, s, g, joins))
     }
 
     /// `update` with somewhere else to get a group's totals and rents from.
-    pub fn update_with(&mut self, r: &Rules, s: &State, mut part: impl FnMut(usize) -> (Part, Dues)) -> u32 {
+    pub fn update_with(&mut self, r: &Rules, s: &State, joins: u64, mut part: impl FnMut(usize) -> (Part, Dues)) -> u32 {
         let mort = s.mort.map(|x| x as u8);
-        let mut spaces = changed(&self.owner, &s.owner) | changed(&self.level, &s.level) | changed(&self.mort, &mort);
+        let level = if joins == 0 { s.level } else { std::array::from_fn(|i| s.level[i] | ((joins >> i & 1) as u8) << 3) };
+        let mut spaces = changed(&self.owner, &s.owner) | changed(&self.level, &level) | changed(&self.mort, &mort);
         if spaces == 0 {
             return 0;
         }
-        (self.owner, self.level, self.mort) = (s.owner, s.level, mort);
+        (self.owner, self.level, self.mort) = (s.owner, level, mort);
         let mut groups = 0u32;
         while spaces != 0 {
             let sp = spaces.trailing_zeros() as usize;
@@ -169,7 +183,7 @@ impl Board {
     }
 
     /// A group's totals, and the rent on each of its spaces.
-    pub fn part(r: &Rules, s: &State, g: usize) -> (Part, Dues) {
+    pub fn part(r: &Rules, s: &State, g: usize, joins: u64) -> (Part, Dues) {
         let mut x = Part::default();
         let mut dues = [0.0; GROUP_MOST];
         for (&sp, due) in r.groups[g].iter().zip(&mut dues) {
@@ -177,7 +191,7 @@ impl Board {
             if o < MAXP {
                 let b = &r.board[sp];
                 let level = s.level[sp] as i32;
-                *due = s.rent_with(r, sp, 7, s.in_group(r, o, g)) as f32;
+                *due = s.rent_with(r, sp, 7, s.in_group(r, o, g), joins >> sp & 1 == 1) as f32;
                 x.income[o] += (*due * r.landing[sp] * CENTS) as i32;
                 x.deeds[o] += 1;
                 x.raise[o] += level * b.house / 2 + if s.mort[sp] { 0 } else { b.mortgage };
@@ -230,19 +244,19 @@ fn total(x: [f32; REACH]) -> f32 {
 /// The rent in reach for one player, and the odds of not covering it: from
 /// cash, and from cash plus all they could raise.
 #[inline(never)]
-fn danger(rent: &[f32; REACH], owner: &[i32; REACH], p: i32, cash: f32, most: f32) -> (f32, f32, f32) {
+fn danger(odds: &[f32; REACH], rent: &[f32; REACH], owner: &[i32; REACH], p: i32, cash: f32, most: f32) -> (f32, f32, f32) {
     let r: [f32; REACH] = std::array::from_fn(|i| if owner[i] == p { 0.0 } else { rent[i] });
     let worst = r[..REACH - 1].iter().fold(0.0, |a, &b| if b > a { b } else { a });
     if worst <= cash {
         return (worst, 0.0, 0.0);
     }
-    (worst, total(std::array::from_fn(|i| if r[i] > cash { ROLL[i] } else { 0.0 })), total(std::array::from_fn(|i| if r[i] > most { ROLL[i] } else { 0.0 })))
+    (worst, total(std::array::from_fn(|i| if r[i] > cash { odds[i] } else { 0.0 })), total(std::array::from_fn(|i| if r[i] > most { odds[i] } else { 0.0 })))
 }
 
 /// Rent `q` can expect from one player's next roll.
 #[inline(never)]
-fn expected(rent: &[f32; REACH], owner: &[i32; REACH], q: i32) -> f32 {
-    total(std::array::from_fn(|i| if owner[i] == q { ROLL[i] * rent[i] } else { 0.0 }))
+fn expected(odds: &[f32; REACH], rent: &[f32; REACH], owner: &[i32; REACH], q: i32) -> f32 {
+    total(std::array::from_fn(|i| if owner[i] == q { odds[i] * rent[i] } else { 0.0 }))
 }
 
 /// The rest of what the net sees about each player: numbers, not yes or no.
@@ -285,20 +299,37 @@ pub fn numbers(r: &Rules, s: &State, b: &Board, out: &mut [[f32; SCALARS]; MAXP]
     let mut due = [0f32; MAXP];
     for &p in who {
         let at = s.pos[p] as usize + 2;
-        let near: &[f32; REACH] = rent[at..at + REACH].try_into().unwrap();
-        let owns: &[i32; REACH] = b.owns[at..at + REACH].try_into().unwrap();
-        let leave = if s.jail[p] > 0 { 1.0 / 6.0 } else { 1.0 };
+        let mut near: &[f32; REACH] = rent[at..at + REACH].try_into().unwrap();
+        let mut owns: &[i32; REACH] = b.owns[at..at + REACH].try_into().unwrap();
+        let mut odds = &ROLL;
+        let mut to_parking = (r.parking + 2 * SPACES - at) % SPACES;
+        let walk = r.variant.walk(s, p);
+        let odd: ([f32; REACH], [i32; REACH]);
+        if walk != Walk::default() {
+            let least = if walk.one_die { 1 } else { 2 };
+            let to: [usize; REACH] = std::array::from_fn(|i| (s.pos[p] as usize + if walk.back { SPACES - least - i } else { least + i }) % SPACES);
+            odd = (to.map(|i| rent[i]), to.map(|i| b.owns[i]));
+            (near, owns) = (&odd.0, &odd.1);
+            odds = if walk.one_die { &ONE_DIE } else { &ROLL };
+            to_parking = to.iter().position(|&i| i == r.parking).unwrap_or(REACH);
+        }
+        let leave = if s.jail[p] == 0 {
+            1.0
+        } else if walk.one_die {
+            0.0
+        } else {
+            1.0 / 6.0
+        };
         let mut owes = 0.0;
         for &q in who {
             if q != p {
-                let x = expected(near, owns, q as i32) * leave;
+                let x = expected(odds, near, owns, q as i32) * leave;
                 owes += x;
                 due[q] += x;
             }
         }
         let cash = s.cash[p] as f32;
-        let (worst, short, bust) = danger(near, owns, p as i32, cash, (s.cash[p] + all.raise[p]) as f32);
-        let to_parking = (r.parking + 2 * SPACES - at) % SPACES;
+        let (worst, short, bust) = danger(odds, near, owns, p as i32, cash, (s.cash[p] + all.raise[p]) as f32);
         let best_other = if p == lead.0 { lead.2 } else { lead.1 };
         let turn = (p + n - s.next as usize) % n;
         let mine = all.income[p] as f32 * (1.0 / CENTS / 100.0);
@@ -308,7 +339,7 @@ pub fn numbers(r: &Rules, s: &State, b: &Board, out: &mut [[f32; SCALARS]; MAXP]
             (cash * (1.0 / 100.0)).min(1.0),
             (cash * (1.0 / 300.0)).min(1.0),
             (cash * (1.0 / 800.0)).min(1.0),
-            if to_parking < REACH { ROLL[to_parking] * leave * pot * (1.0 / 50.0) } else { 0.0 },
+            if to_parking < REACH { odds[to_parking] * leave * pot * (1.0 / 50.0) } else { 0.0 },
             time,
             worth[p] as f32 * (1.0 / 3000.0),
             all.raise[p] as f32 * (1.0 / 1500.0),

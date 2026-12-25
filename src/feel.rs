@@ -2,7 +2,7 @@
 //! gives you, whether you can come back, and how wild it gets. All of it is
 //! read off the net's odds, so the net has to be trained on the rules.
 
-use crate::agent::{Agent, Brain, Habit, outcome, value, worth};
+use crate::agent::{Agent, Brain, Habit, outcome, value, worth_to};
 use crate::game::{Event, Game};
 use crate::net::Net;
 use crate::options::{Act, Opt};
@@ -16,7 +16,7 @@ use std::io::Write;
 use std::sync::Arc;
 
 /// Kinds of `Act::Other` counted.
-pub const KINDS: usize = 16;
+pub const KINDS: usize = 24;
 /// Nobody is past this yet while a game is open.
 const SURE: f32 = 0.95;
 /// How far through the open part of the game to look at the eventual winner's odds.
@@ -138,7 +138,7 @@ impl Move {
 
 /// Counts every kind of move on offer. True if it's a close call.
 fn weigh(net: &Net, r: &Rules, p: usize, opts: &[Opt], picked: usize, moves: &mut [Move]) -> bool {
-    let odds: Vec<f32> = opts.iter().map(|o| worth(net, r, o)[p]).collect();
+    let odds: Vec<f32> = opts.iter().map(|o| worth_to(net, r, o, p)[p]).collect();
     let mut seen = [false; OTHERS + KINDS];
     for k in opts.iter().filter_map(|o| row(o.act)) {
         if std::mem::replace(&mut seen[k], true) {

@@ -1,4 +1,5 @@
 use crate::rng::Rng;
+use crate::state::State;
 use crate::variant::{Normal, Variant};
 use serde::Deserialize;
 use std::path::Path;
@@ -131,8 +132,9 @@ impl Space {
     pub fn ownable(&self) -> bool {
         matches!(self.kind, Kind::Street | Kind::Rail | Kind::Utility)
     }
-    pub fn buyback(&self) -> i32 {
-        self.mortgage + (self.mortgage + 9) / 10
+    /// The usual cost of paying off a mortgage, on top of it.
+    pub fn interest(&self) -> i32 {
+        (self.mortgage + 9) / 10
     }
 }
 
@@ -273,6 +275,11 @@ impl Rules {
     /// The same rules at a table of `n`.
     pub fn seat(&self, n: usize) -> Rules {
         Rules { players: n, ..self.clone() }
+    }
+
+    /// What paying off a mortgage costs right now.
+    pub fn buyback(&self, s: &State, sp: usize) -> i32 {
+        self.board[sp].mortgage + self.variant.interest(self, s, sp)
     }
 
     pub fn allows(&self, item: TradeItem) -> bool {

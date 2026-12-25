@@ -254,7 +254,7 @@ impl<'a> Recorder<'a> {
                 let all: Vec<String> = seats(d.members()).map(name).collect();
                 let fees: Vec<String> = bits(d.moves)
                     .filter(|&x| x < CARD0 && s.mort[x])
-                    .map(|x| format!("{} pays the bank ${} because {} is mortgaged.", name(d.to[x] as usize), r.board[x].buyback() - r.board[x].mortgage, self.sp(x)))
+                    .map(|x| format!("{} pays the bank ${} because {} is mortgaged.", name(d.to[x] as usize), r.board[x].interest(), self.sp(x)))
                     .collect();
                 self.add("deal", Some(p), format!("{} make a deal", list(&all)), fees.join(" "), s).deal = Some(*d);
             }
@@ -311,7 +311,7 @@ impl<'a> Recorder<'a> {
                 ("sell", format!("{who} sells {what} on {}", group(r, g)), after(g))
             }
             Act::Mortgage(sp) => ("mortgage", format!("{who} mortgages {} for ${}", self.sp(sp), r.board[sp].mortgage), vec![sp]),
-            Act::Unmortgage(sp) => ("mortgage", format!("{who} pays off the mortgage on {} for ${}", self.sp(sp), r.board[sp].buyback()), vec![sp]),
+            Act::Unmortgage(sp) => ("mortgage", format!("{who} pays off the mortgage on {} for ${}", self.sp(sp), r.board[sp].mortgage + r.board[sp].interest()), vec![sp]),
             Act::PayJail => ("jail", format!("{who} pays ${} to leave jail", s.cash[p] - t.cash[p]), vec![r.jail_space]),
             Act::UseJailCard => ("jail", format!("{who} uses a jail card to get out"), vec![r.jail_space]),
             act @ Act::Other { .. } => {

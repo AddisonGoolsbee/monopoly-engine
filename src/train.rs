@@ -146,6 +146,8 @@ pub(crate) fn learn_from(r: &Rules, net: &Arc<Net>, agents: Vec<Agent>, learns: 
         let luck = &g.lucks[at];
         ahead = fair(value(net, r, &s), luck);
         if rng.unit() < o.keep {
+            // Through someone's eyes, or everyone's.
+            let s = if r.variant.hides() { Some(rng.below(r.players + 1)).filter(|&p| s.alive[p.min(MAXP - 1)] && p < r.players).map_or(s, |p| r.variant.seen(&s, p)) } else { s };
             samples.push(Sample { s, y: std::array::from_fn(|i| y[i] + luck[i]), only });
         }
     }

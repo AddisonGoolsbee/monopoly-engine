@@ -9,7 +9,7 @@
 //! weights of the haggling net (`haggle.rs`), then the main ones, all little
 //! endian f32.
 
-use crate::features::{Active, Board, Dues, GROUP_MOST, Part, EXTRA, Features, INPUTS, OTHER, SCALARS, extras, group_facts, numbers, place};
+use crate::features::{Active, Board, Dues, GROUP_MOST, Part, EXTRA, FEW, Features, INPUTS, OTHER, SCALARS, extras, group_facts, numbers, place};
 use crate::haggle::Haggler;
 use crate::rules::{GROUPS, Rules};
 use crate::rng::Rng;
@@ -155,8 +155,8 @@ struct Way {
 impl Way {
     const NONE: Way = Way { key: 0, sums: [[0.0; H1]; MAXP], holds: 0, part: Part::NONE, dues: [0.0; GROUP_MOST] };
 
-    fn key(r: &Rules, s: &State, g: usize) -> u64 {
-        r.groups[g].iter().fold(1, |k, &sp| k << 12 | (s.owner[sp] as u64) << 4 | (s.level[sp] as u64) << 1 | s.mort[sp] as u64)
+    fn key(r: &Rules, s: &State, g: usize, joins: u64) -> u64 {
+        r.groups[g].iter().fold(1, |k, &sp| k << 13 | (joins >> sp & 1) << 12 | (s.owner[sp] as u64) << 4 | (s.level[sp] as u64) << 1 | s.mort[sp] as u64)
     }
 }
 
@@ -280,14 +280,15 @@ impl Net {
         // Players who had something in a group that changed, or do now.
         let mut stale = 0u8;
         let Memory { board, ways, now, .. } = m;
-        let new = board.update_with(r, s, |g| {
-            let key = Way::key(r, s, g);
+        let joins = r.variant.joins(r, s);
+        let new = board.update_with(r, s, joins, |g| {
+            let key = Way::key(r, s, g, joins);
             let i = (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 59) as usize;
             stale |= ways[g][now[g] as usize].holds;
             now[g] = i as u8;
             let way = &mut ways[g][i];
             if way.key != key {
-                (way.part, way.dues) = Board::part(r, s, g);
+                (way.part, way.dues) = Board::part(r, s, g, joins);
                 (way.key, way.holds, way.sums) = (key, 0, [[0.0; H1]; MAXP]);
                 let Way { sums, holds, .. } = way;
                 group_facts(r, s, g, |p, at| {
@@ -317,7 +318,11 @@ impl Net {
             let mut h = layer(&m.sums[p], &x[p], &self.w[..SCALARS * H1]);
             add(&mut h, self.row(place(s, p)));
             if let Some(e) = &extra {
-                h = layer::<EXTRA, H1>(&h, &e[p], &self.w[OTHER * H1..(OTHER + EXTRA) * H1]);
+                let (few, more) = (e[p].first_chunk::<FEW>().unwrap(), e[p].last_chunk::<{ EXTRA - FEW }>().unwrap());
+                h = layer(&h, few, &self.w[OTHER * H1..(OTHER + FEW) * H1]);
+                if more.iter().any(|&x| x != 0.0) {
+                    h = layer(&h, more, &self.w[(OTHER + FEW) * H1..(OTHER + EXTRA) * H1]);
+                }
             }
             h1[p] = h.map(|x| x.max(0.0));
             add(&mut sum, &h1[p]);
