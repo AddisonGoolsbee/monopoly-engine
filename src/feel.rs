@@ -19,7 +19,7 @@ use std::sync::Arc;
 pub const KINDS: usize = 16;
 /// Nobody is past this yet while a game is open.
 const SURE: f32 = 0.95;
-/// How far through the game to look at the eventual winner's odds.
+/// How far through the open part of the game to look at the eventual winner's odds.
 pub const MARKS: [f64; 4] = [0.25, 0.5, 0.75, 0.9];
 
 /// Averages per game, unless it says otherwise.
@@ -44,6 +44,7 @@ pub struct Feel {
     /// how often one of its deeds is traded.
     pub buys: Vec<f64>,
     pub trades: Vec<f64>,
+    /// The next three are while open, per 100 open rolls.
     /// Turns that moved someone's odds by 10 points or more.
     pub swings: f64,
     /// Times somebody new became the favorite.
@@ -58,7 +59,8 @@ pub struct Feel {
     pub early: f64,
     /// Every kind of move, by `BUY`, `BUILD` and so on, then each `Act::Other`.
     pub moves: Vec<Move>,
-    /// Landings that would have cost rent if the owner could collect.
+    /// While open, per 100 open rolls, as are the next three: landings that would
+    /// have cost rent if the owner could collect.
     pub let_off: f64,
     /// The same for houses and hotels only: landings, and the rent they saved.
     pub dodges: f64,
@@ -183,9 +185,9 @@ fn one(r: &Rules, net: &Arc<Net>, seed: u64) -> One {
     let mut menu = (u32::MAX, 0);
     let mut watch = |s: &State, p: usize, e: Event| match e {
         Event::Rolled(..) => {
-            x.amnesty += s.players().any(|q| q != p && !r.variant.collects(s, q) && s.owned(q).any(|i| s.level[i] > 0)) as u8 as f64;
             let v = value(net, r, s);
             open = v.iter().all(|&v| v < SURE);
+            x.amnesty += (open && s.players().any(|q| q != p && !r.variant.collects(s, q) && s.owned(q).any(|i| s.level[i] > 0))) as u8 as f64;
             let before = odds.last().unwrap_or(&v);
             for g in (0..groups).filter(|&g| r.board[r.groups[g][0]].kind == Kind::Street) {
                 let o = s.owner[r.groups[g][0]];
@@ -221,7 +223,7 @@ fn one(r: &Rules, net: &Arc<Net>, seed: u64) -> One {
         }
         Event::Landed(sp) if r.board[sp].ownable() => {
             let o = s.owner[sp];
-            let free = o != NONE && o as usize != p && !s.mort[sp] && !r.variant.collects(s, o as usize);
+            let free = open && o != NONE && o as usize != p && !s.mort[sp] && !r.variant.collects(s, o as usize);
             x.let_off += free as u8 as f64;
             if free && s.level[sp] > 0 {
                 x.dodges += 1.0;
@@ -249,13 +251,14 @@ fn one(r: &Rules, net: &Arc<Net>, seed: u64) -> One {
     (x.median, x.deals) = (s.rolls as f64, deals as f64);
     x.open = odds.iter().filter(|v| v.iter().all(|&v| v < SURE)).count() as f64;
     x.closed = odds.len() as f64 - x.open;
-    for (i, v) in odds.iter().enumerate() {
+    let live = |v: &[f32; MAXP]| v.iter().all(|&v| v < SURE);
+    for (i, v) in odds.iter().enumerate().filter(|(_, v)| live(v)) {
         let next = odds.get(i + 1).unwrap_or(&end);
         x.swings += (0..MAXP).any(|p| (next[p] - v[p]).abs() >= 0.1) as u8 as f64;
     }
     // A point clear, so two even players don't swap the lead every roll.
     let mut lead = usize::MAX;
-    for v in &odds {
+    for v in odds.iter().filter(|v| live(v)) {
         let top = (0..MAXP).max_by(|&a, &b| v[a].total_cmp(&v[b])).unwrap();
         if lead == usize::MAX {
             lead = top;
@@ -266,12 +269,15 @@ fn one(r: &Rules, net: &Arc<Net>, seed: u64) -> One {
     }
     for p in 0..r.players {
         let mut down = false;
+        let mut was = true;
         for v in odds.iter().chain([&end]) {
+            // One that only happens once it's decided doesn't count.
+            let counts = std::mem::replace(&mut was, live(v));
             if v[p] < 0.1 {
                 down = true;
             } else if down && v[p] > 0.25 {
                 down = false;
-                x.rallies += 1.0;
+                x.rallies += counts as u8 as f64;
             }
         }
     }
@@ -281,7 +287,8 @@ fn one(r: &Rules, net: &Arc<Net>, seed: u64) -> One {
         let w = s.winner as usize;
         x.early = (s.players().count() > 1) as u8 as f64;
         x.back = odds.iter().any(|v| v[w] < 0.1) as u8 as f64;
-        x.path = MARKS.map(|m| odds[(odds.len() as f64 * m) as usize][w] as f64);
+        let open: Vec<_> = odds.iter().filter(|v| live(v)).collect();
+        x.path = MARKS.map(|m| open[(open.len() as f64 * m) as usize][w] as f64);
     }
     One { f: x, offers, loose, won }
 }
@@ -294,6 +301,7 @@ pub fn feel(r: &Rules, net: &Arc<Net>, games: usize, threads: usize, seed: u64) 
     let sum = |f: &dyn Fn(&One) -> f64| all.iter().map(f).sum::<f64>();
     let mean = |f: &dyn Fn(&Feel) -> f64| sum(&|x| f(&x.f)) / n;
     let won = sum(&|x| x.won as u8 as f64).max(1.0);
+    let rate = |f: &dyn Fn(&Feel) -> f64| 100.0 * mean(f) / mean(&|x| x.open).max(1.0);
     Feel {
         games: n,
         median: rolls[games / 2],
@@ -301,14 +309,14 @@ pub fn feel(r: &Rules, net: &Arc<Net>, games: usize, threads: usize, seed: u64) 
         open: mean(&|x| x.open),
         closed: mean(&|x| x.closed),
         stuck: mean(&|x| x.stuck),
-        close: 100.0 * mean(&|x| x.close) / mean(&|x| x.open).max(1.0),
+        close: rate(&|x| x.close),
         deals: mean(&|x| x.deals),
         bought_for: mean(&|x| x.bought_for),
         buys: (0..r.groups.len()).map(|g| sum(&|x| x.offers[g][0]) / sum(&|x| x.offers[g][1]).max(1.0)).collect(),
         trades: (0..r.groups.len()).map(|g| mean(&|x| x.trades[g])).collect(),
-        swings: mean(&|x| x.swings),
-        leads: mean(&|x| x.leads),
-        rallies: mean(&|x| x.rallies),
+        swings: rate(&|x| x.swings),
+        leads: rate(&|x| x.leads),
+        rallies: rate(&|x| x.rallies),
         back: mean(&|x| x.back) * n / won,
         path: std::array::from_fn(|i| mean(&|x| x.path[i]) * n / won),
         early: mean(&|x| x.early),
@@ -320,10 +328,10 @@ pub fn feel(r: &Rules, net: &Arc<Net>, games: usize, threads: usize, seed: u64) 
                 never: mean(&|x| x.moves[k].never),
             })
             .collect(),
-        let_off: mean(&|x| x.let_off),
-        dodges: mean(&|x| x.dodges),
-        dodged: mean(&|x| x.dodged),
-        amnesty: mean(&|x| x.amnesty),
+        let_off: rate(&|x| x.let_off),
+        dodges: rate(&|x| x.dodges),
+        dodged: rate(&|x| x.dodged),
+        amnesty: rate(&|x| x.amnesty),
         loose: sum(&|x| x.loose[0]) / sum(&|x| x.loose[1]).max(1.0),
         sets: (0..r.groups.len()).map(|g| [0, 1].map(|j| mean(&|x| x.sets[g][j]))).collect(),
     }
@@ -354,10 +362,10 @@ pub fn show(f: &Feel) {
     println!("close calls: {:.1} per player per 100 open rolls, where the best two moves are within a point", f.close);
     println!("autopilot costs: {:.1} points per 100 open rolls from never thinking about any move", f.autopilot());
     println!("color groups worth buying: {} of {}", f.worthwhile(), f.buys.len());
-    println!("winner's odds a quarter, half and three quarters in: {}", f.path[..3].iter().map(|x| format!("{:.0}%", x * 100.0)).collect::<Vec<_>>().join(", "));
-    println!("comebacks: {:.1} climbs from under 10% to over 25%, and {:.0}% of winners had been under 10%", f.rallies, f.back * 100.0);
-    println!("big swings: {:.1} turns that move someone's odds 10+ points", f.swings);
-    println!("lead changes: {:.1}", f.leads);
+    println!("winner's odds a quarter, half and three quarters through the open part: {}", f.path[..3].iter().map(|x| format!("{:.0}%", x * 100.0)).collect::<Vec<_>>().join(", "));
+    println!("comebacks: {:.2} climbs from under 10% to over 25% per 100 open rolls, and {:.0}% of winners had been under 10%", f.rallies, f.back * 100.0);
+    println!("big swings: {:.1} turns per 100 open rolls that move someone's odds 10+ points", f.swings);
+    println!("lead changes: {:.1} per 100 open rolls", f.leads);
 }
 
 /// Adds a line to `runs/scores.tsv`, so every training run can be compared.
@@ -367,7 +375,7 @@ pub fn log(what: &str, f: &Feel) -> std::io::Result<()> {
     let new = !path.exists();
     let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
     if new {
-        writeln!(file, "when\twhat\topen\tdecided\tnever ends %\tclose calls per 100 open rolls\tautopilot per 100 open rolls\tgroups\todds at half %\todds at 3/4 %\tclimbs\twinners once under 10%\tswings\tlead changes")?;
+        writeln!(file, "when\twhat\topen\tdecided\tnever ends %\tclose calls per 100 open rolls\tautopilot per 100 open rolls\tgroups\todds at half of open %\todds at 3/4 of open %\tclimbs per 100 open rolls\twinners once under 10%\tswings per 100 open rolls\tlead changes per 100 open rolls")?;
     }
     let when = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs());
     writeln!(
