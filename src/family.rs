@@ -113,10 +113,13 @@ impl Family {
         let mut pools: Vec<Vec<Sample>> = tables.iter().map(|_| vec![]).collect();
         let cap = 400_000 / tables.len();
         let mut writes = vec![0; tables.len()];
+        let all = o.patches.is_empty();
+        let live: Vec<bool> = std::iter::once(all).chain(now.names.iter().map(|n| all || o.patches.contains(n))).collect();
+        let before = now.games;
         let begin = Instant::now();
         let mut iter = 0;
         loop {
-            let done = begin.elapsed().as_secs_f32() / 60.0 / o.minutes;
+            let done = o.total.map_or(begin.elapsed().as_secs_f32() / 60.0 / o.minutes, |n| (now.games - before) as f32 / n as f32);
             if done >= 1.0 {
                 avg.save(&o.out).unwrap();
                 return avg;
@@ -133,7 +136,12 @@ impl Family {
             let play = clock.elapsed().as_secs_f32();
             now.games += played.len() as u64;
             said.extend(played.iter_mut().flat_map(|p| p.said.drain(..)));
-            learn_haggling(&mut now.haggler, &mut talk, &mut said, anneal, &mut rng);
+            // Every rule shares the haggler, so it stays put too.
+            if all {
+                learn_haggling(&mut now.haggler, &mut talk, &mut said, anneal, &mut rng);
+            } else {
+                said.clear();
+            }
             let rolls = played.iter().map(|p| p.rolls as f32).sum::<f32>() / played.len() as f32;
             let mut fresh = 0;
             for (i, x) in played.into_iter().enumerate().flat_map(|(i, p)| p.samples.into_iter().map(move |x| (i, x))) {
@@ -149,7 +157,7 @@ impl Family {
             let ready: Vec<usize> = (0..tables.len()).filter(|&t| !pools[t].is_empty()).collect();
             let steps = ((fresh as f32 * o.passes) as usize / (CHUNK * CHUNKS)).max(1);
             let clock = Instant::now();
-            let loss = learn(&tables, &mut now, &mut avg, &mut adam, &pools, &ready, &mut rng, steps, o.threads, o.lr * (0.05 + 0.95 * anneal));
+            let loss = learn(&tables, &mut now, &mut avg, &mut adam, &pools, &ready, &live, &mut rng, steps, o.threads, o.lr * (0.05 + 0.95 * anneal));
             let study = clock.elapsed().as_secs_f32();
             (avg.games, avg.haggler) = (now.games, now.haggler.clone());
             iter += 1;
@@ -179,7 +187,7 @@ impl Shared {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn learn(tables: &[(Rules, &Mix)], now: &mut Family, avg: &mut Family, adam: &mut Adam, pools: &[Vec<Sample>], ready: &[usize], rng: &mut Rng, steps: usize, threads: usize, lr: f32) -> f32 {
+fn learn(tables: &[(Rules, &Mix)], now: &mut Family, avg: &mut Family, adam: &mut Adam, pools: &[Vec<Sample>], ready: &[usize], live: &[bool], rng: &mut Rng, steps: usize, threads: usize, lr: f32) -> f32 {
     let n = now.w.len();
     let size = (CHUNK * CHUNKS) as f32;
     let jobs: Vec<(usize, u64)> = (0..steps * CHUNKS).map(|_| (ready[rng.below(ready.len())], rng.next())).collect();
@@ -221,7 +229,7 @@ fn learn(tables: &[(Rules, &Mix)], now: &mut Family, avg: &mut Family, adam: &mu
                 Net::finish(&mut g);
                 for (k, block) in mine.chunks_exact_mut(PARAMS).enumerate() {
                     let on = if k == 0 { 1.0 } else { mix[k - 1] };
-                    if on != 0.0 {
+                    if on != 0.0 && live[k] {
                         for (a, b) in block.iter_mut().zip(&g) {
                             *a = b.mul_add(on, *a);
                         }

@@ -54,6 +54,8 @@ pub struct Opts {
     pub luck: bool,
     /// Nets that show up as an opponent in some of the games.
     pub rivals: Vec<Arc<Net>>,
+    /// Rules a `Family` learns, leaving everything else it knows alone. Empty is all of it.
+    pub patches: Vec<String>,
     /// Games to train for, instead of minutes.
     pub total: Option<usize>,
     pub seed: u64,
@@ -67,7 +69,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { minutes: 10.0, threads: 1, games: 512, lr: 0.001, lambda: 0.8, explore: 0.01, patience: PATIENCE, luck: false, rivals: vec![], total: None, seed: 1, out: String::new(), tables: vec![2, 3, 4, 5], keep: 0.4, passes: 2.0 }
+        Opts { minutes: 10.0, threads: 1, games: 512, lr: 0.001, lambda: 0.8, explore: 0.01, patience: PATIENCE, luck: false, rivals: vec![], patches: vec![], total: None, seed: 1, out: String::new(), tables: vec![2, 3, 4, 5], keep: 0.4, passes: 2.0 }
     }
 }
 

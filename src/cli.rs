@@ -171,7 +171,7 @@ fn run(c: Cli, rules: impl Fn(&str) -> Result<Rules, String>, own: impl Fn(&str)
         Cmd::Train { out, from, minutes, games, lr, lambda, explore, patience, rivals, total, tables, keep, passes } => {
             let start = from.map(|f| Net::load(&f)).transpose()?;
             let rivals = rivals.iter().map(|f| Net::load(f).map(Arc::new)).collect::<Result<_, _>>()?;
-            let o = train::Opts { luck: false, rivals, total, minutes, threads: c.threads, games, lr, lambda, explore, patience, seed: c.seed, out, tables: tables.iter().map(|&n| n as usize).collect(), keep, passes };
+            let o = train::Opts { luck: false, rivals, patches: vec![], total, minutes, threads: c.threads, games, lr, lambda, explore, patience, seed: c.seed, out, tables: tables.iter().map(|&n| n as usize).collect(), keep, passes };
             let net = Arc::new(train::train(&r, start, &o));
             let f = feel(&r, &net, SCORED, c.threads, 5);
             show(&f);
