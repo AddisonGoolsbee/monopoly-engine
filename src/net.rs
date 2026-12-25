@@ -9,8 +9,8 @@
 //! weights of the haggling net (`haggle.rs`), then the main ones, all little
 //! endian f32.
 
-use crate::features::{Active, Board, EXTRA, Features, INPUTS, OTHER, SCALARS, extras, group_facts, numbers, place};
-use crate::haggle::Haggler;
+use crate::features::{Active, Board, EXTRA, Features, INPUTS, OTHER, SCALARS, extras, group_facts, numbers, place, LOCK};
+use crate::haggle::{Haggler, OLD_WEIGHTS, HIDDEN, OLD_FACTS};
 use crate::rules::{GROUPS, Rules};
 use crate::rng::Rng;
 use crate::state::{MAXP, State};
@@ -25,6 +25,8 @@ const W2: usize = INPUTS * H1;
 const B2: usize = W2 + 2 * H1 * H2;
 const W3: usize = B2 + H2;
 pub const PARAMS: usize = W3 + H2;
+/// The weights that only matter once a group can't be traded.
+pub const LOCKS: std::ops::Range<usize> = LOCK * H1..W2;
 
 /// Win odds for every player. One shared tower per player, which also sees the
 /// sum of the other players, then a softmax across the table.
@@ -34,6 +36,8 @@ pub struct Net {
     gap: Vec<f32>,
     /// `gap` and the rest weights with rows and columns flipped, for learning.
     back: Vec<f32>,
+    /// Knows what a position is worth if a deal never happens.
+    pub never: bool,
     /// Different after every change to the weights.
     stamp: u64,
     pub haggler: Haggler,
@@ -203,13 +207,14 @@ impl Net {
         for x in &mut w[W1..W2] {
             *x = rng.normal() * 0.08;
         }
+        w[LOCKS].fill(0.0);
         for x in &mut w[W2..B2] {
             *x = rng.normal() * (1.0 / H1 as f32).sqrt();
         }
         for x in &mut w[W3..] {
             *x = rng.normal() * 0.05;
         }
-        let mut net = Net { w, gap: vec![], back: vec![0.0; 2 * H1 * H2], stamp: 0, haggler: Haggler::new(&mut rng), rival: None, games: 0, rules: 0 };
+        let mut net = Net { w, gap: vec![], back: vec![0.0; 2 * H1 * H2], never: false, stamp: 0, haggler: Haggler::new(&mut rng), rival: None, games: 0, rules: 0 };
         net.refresh();
         net
     }
@@ -306,6 +311,7 @@ impl Net {
         let rest = &self.w[W2 + H1 * H2..B2];
         static STAMP: AtomicU64 = AtomicU64::new(1);
         self.stamp = STAMP.fetch_add(1, Ordering::Relaxed);
+        self.never = self.w[LOCKS].iter().any(|&x| x != 0.0);
         self.gap.clear();
         self.gap.extend(own.iter().zip(rest).map(|(a, b)| a - b));
         for (w, out) in [&self.gap[..], rest].into_iter().zip(self.back.chunks_exact_mut(H1 * H2)) {
@@ -449,6 +455,19 @@ impl Net {
         let mut b = vec![];
         std::fs::File::open(path).and_then(|mut f| f.read_to_end(&mut b)).map_err(|e| format!("{path}: {e}"))?;
         let mut net = Net::new(0);
+        let old = PARAMS - LOCKS.len();
+        if b.len() == 24 + 4 * (OLD_WEIGHTS + old) && b[..8] == (old as u64).to_le_bytes() {
+            let mut fresh = (PARAMS as u64).to_le_bytes().to_vec();
+            fresh.extend(&b[8..24]);
+            let (h, w) = b[24..].split_at(4 * OLD_WEIGHTS);
+            fresh.extend(&h[..4 * OLD_FACTS * HIDDEN]);
+            fresh.extend(vec![0; h_pad()]);
+            fresh.extend(&h[4 * OLD_FACTS * HIDDEN..]);
+            fresh.extend(&w[..4 * LOCKS.start]);
+            fresh.extend(vec![0; 4 * LOCKS.len()]);
+            fresh.extend(&w[4 * LOCKS.start..]);
+            b = fresh;
+        }
         let want = 24 + 4 * (net.haggler.w.len() + PARAMS);
         if b.len() != want || b[..8] != (PARAMS as u64).to_le_bytes() {
             return Err(format!("{path}: made for a different net shape, retrain it"));
@@ -461,6 +480,10 @@ impl Net {
         net.refresh();
         Ok(net)
     }
+}
+
+fn h_pad() -> usize {
+    4 * (crate::haggle::WEIGHTS - OLD_WEIGHTS)
 }
 
 pub struct Adam {

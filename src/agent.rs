@@ -99,6 +99,13 @@ pub fn guess(net: &Net, r: &Rules, s: &State) -> [f32; MAXP] {
     v
 }
 
+/// Everyone's odds if `d` never happens, which is what its gains count from.
+/// `now` already hopes for deals like it, so splitting gains over that would
+/// pay a player for being expected to win the talks.
+pub fn never(net: &Net, r: &Rules, s: &State, d: &Deal, now: &[f32; MAXP]) -> [f32; MAXP] {
+    if net.never { guess(net, r, &d.never(r, s)) } else { *now }
+}
+
 /// Win odds after a choice, counting the chance it goes wrong.
 pub fn worth(net: &Net, r: &Rules, o: &Opt) -> [f32; MAXP] {
     let v = value(net, r, &o.state);
@@ -210,7 +217,9 @@ impl Agent {
                 let top = leads.first()?;
                 let before = guess(&net, r, s);
                 let other = book.elsewhere(&net, r, s, me, top.deal.members());
-                let view = View { r, s, me, deal: &top.deal, round: 0, before: &before, bare: &top.odds, terms: None, other };
+                let never = never(&net, r, s, &top.deal, &before);
+                let bare = std::array::from_fn(|p| top.odds[p] + before[p] - never[p]);
+                let view = View { r, s, me, deal: &top.deal, round: 0, before: &before, never: &never, bare: &bare, terms: None, other };
                 let did = self.say(&net, &view, ASK | 1 << WALK);
                 let share = *ASKS.get(did)?;
                 self.last = best_offer(&Ask { net: &net, r, s, me, share }, &leads);
@@ -233,22 +242,23 @@ impl Agent {
                 let who = deal.members();
                 let v0 = guess(&net, r, s);
                 let v1 = guess(&net, r, &t);
-                let mine = v1[me] - v0[me];
+                let base = never(&net, r, s, deal, &v0);
+                let mine = v1[me] - if crate::search::floors() { v0[me] } else { base[me] };
                 if mine > -0.1 && self.rng.unit() < self.wild {
                     return Reply::Accept;
                 }
                 let open = ASK | 1 << WALK | ((mine > EDGE) as u16) << TAKE;
-                let terms = std::array::from_fn(|p| v1[p] - v0[p]);
-                let bare = odds_change(&net, r, s, &v0, &deal.assets()).unwrap_or(terms);
+                let terms = std::array::from_fn(|p| v1[p] - base[p]);
+                let bare = odds_change(&net, r, s, &base, &deal.assets()).unwrap_or(terms);
                 let other = book.elsewhere(&net, r, s, me, who);
-                let view = View { r, s, me, deal, round: round + 1, before: &v0, bare: &bare, terms: Some(&terms), other };
+                let view = View { r, s, me, deal, round: round + 1, before: &v0, never: &base, bare: &bare, terms: Some(&terms), other };
                 let did = self.say(&net, &view, open);
                 if did == TAKE {
                     return Reply::Accept;
                 }
                 let Some(&share) = ASKS.get(did) else { return Reply::Reject };
                 let ask = Ask { net: &net, r, s, me, share };
-                let counter = match price(&ask, &v0, deal, who, deal.cash.map(|c| c as f32), [0.0003; MAXP]) {
+                let counter = match price(&ask, &v0, &base, deal, who, deal.cash.map(|c| c as f32), [0.0003; MAXP]) {
                     None if round == 0 => best_offer(&ask, &book.leads(&net, r, s, me, who)),
                     same => same.map(|x| x.deal),
                 };

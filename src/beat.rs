@@ -78,7 +78,7 @@ pub fn challenge(r: &Rules, champ: &Arc<Net>, total: usize, o: &Opts) -> Net {
             }
         }
         let steps = ((fresh as f32 * o.passes) as usize / 1024).max(1);
-        look.loss += learn(&cut, &mut net, &mut avg, &mut adam, &pool, &mut rng, steps, o.threads, o.lr * (0.05 + 0.95 * anneal));
+        look.loss += learn(&cut, &mut net, &mut avg, &mut adam, &pool, &mut rng, steps, o.threads, o.lr * (0.05 + 0.95 * anneal), 0..PARAMS);
         look.rounds += 1.0;
         net.refresh();
         avg.refresh();

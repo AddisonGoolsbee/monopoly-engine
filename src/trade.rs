@@ -40,7 +40,8 @@ pub fn tradeable(r: &Rules, s: &State, p: usize) -> u64 {
     let mut m = 0;
     if r.allows(TradeItem::Property) {
         for sp in s.owned(p) {
-            if !s.built(r, r.board[sp].group) {
+            let g = r.board[sp].group;
+            if s.locked >> g & 1 == 0 && !s.built(r, g) {
                 m |= 1 << sp;
             }
         }
@@ -56,6 +57,13 @@ pub fn tradeable(r: &Rules, s: &State, p: usize) -> u64 {
 }
 
 impl Deal {
+    /// The position if this deal never happens: its color groups stay where they
+    /// are for good.
+    pub fn never(&self, r: &Rules, s: &State) -> State {
+        let groups = bits(self.moves).filter(|&x| x < SPACES).fold(0, |m, x| m | 1 << r.board[x].group);
+        State { locked: s.locked | groups, ..*s }
+    }
+
     pub const EMPTY: Deal = Deal { moves: 0, from: [NONE; ASSETS], to: [NONE; ASSETS], cash: [0; MAXP] };
 
     pub fn send(mut self, asset: usize, from: usize, to: usize) -> Self {

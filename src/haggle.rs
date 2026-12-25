@@ -17,12 +17,14 @@ pub const ASKS: [f32; 9] = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
 pub const TAKE: usize = ASKS.len();
 pub const WALK: usize = TAKE + 1;
 pub const MOVES: usize = WALK + 1;
-pub const FACTS: usize = 34;
-const HIDDEN: usize = 32;
+pub const OLD_FACTS: usize = 34;
+pub const FACTS: usize = 36;
+pub const HIDDEN: usize = 32;
 const B1: usize = FACTS * HIDDEN;
 const W2: usize = B1 + HIDDEN;
 const B2: usize = W2 + HIDDEN * MOVES;
 pub const WEIGHTS: usize = B2 + MOVES;
+pub const OLD_WEIGHTS: usize = WEIGHTS - (FACTS - OLD_FACTS) * HIDDEN;
 
 pub type Facts = [f32; FACTS];
 
@@ -55,6 +57,8 @@ pub struct View<'a> {
     /// 0 for an opening, then counted from 1.
     pub round: usize,
     pub before: &'a [f32; MAXP],
+    /// Everyone's odds if this deal never happens. Gains count from here.
+    pub never: &'a [f32; MAXP],
     /// Change in odds with no cash, and with the terms on the table.
     pub bare: &'a [f32; MAXP],
     pub terms: Option<&'a [f32; MAXP]>,
@@ -129,6 +133,8 @@ impl View<'_> {
             seats(them).map(owes).sum(),
             yes(s.next as usize == me),
             seats(them).map(|q| yes(s.next as usize == q)).sum(),
+            (self.before[me] - self.never[me]) * 10.0,
+            seats(them).map(|q| self.before[q] - self.never[q]).sum::<f32>() * 10.0,
         ]
     }
 }

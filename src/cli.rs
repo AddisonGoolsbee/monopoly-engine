@@ -50,6 +50,15 @@ enum Cmd {
         /// 1 grades haggling only on who won. Lower leans on the odds along the way
         #[arg(long, default_value_t = train::PATIENCE)]
         patience: f32,
+        /// Take the luck of the dice out of what games teach
+        #[arg(long)]
+        luck: bool,
+        /// Only learn what a position is worth if a deal never happens
+        #[arg(long)]
+        never: bool,
+        /// Share of games that also teach that, when training everything
+        #[arg(long, default_value_t = 0.0)]
+        locks: f32,
         /// Nets to play against now and then, like ones `beat` made
         #[arg(long, value_delimiter = ',')]
         rivals: Vec<String>,
@@ -168,10 +177,10 @@ fn run(c: Cli, rules: impl Fn(&str) -> Result<Rules, String>, own: impl Fn(&str)
         None => load(r, path),
     };
     match c.cmd {
-        Cmd::Train { out, from, minutes, games, lr, lambda, explore, patience, rivals, total, tables, keep, passes } => {
+        Cmd::Train { out, from, minutes, games, lr, lambda, explore, patience, luck, never, locks, rivals, total, tables, keep, passes } => {
             let start = from.map(|f| Net::load(&f)).transpose()?;
             let rivals = rivals.iter().map(|f| Net::load(f).map(Arc::new)).collect::<Result<_, _>>()?;
-            let o = train::Opts { luck: false, rivals, total, minutes, threads: c.threads, games, lr, lambda, explore, patience, seed: c.seed, out, tables: tables.iter().map(|&n| n as usize).collect(), keep, passes };
+            let o = train::Opts { luck, never, locks, rivals, total, minutes, threads: c.threads, games, lr, lambda, explore, patience, seed: c.seed, out, tables: tables.iter().map(|&n| n as usize).collect(), keep, passes };
             let net = Arc::new(train::train(&r, start, &o));
             let f = feel(&r, &net, SCORED, c.threads, 5);
             show(&f);

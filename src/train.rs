@@ -2,13 +2,14 @@ use crate::agent::{Agent, Brain, outcome, value};
 use crate::features::{Features, extract};
 use crate::game::Game;
 use crate::haggle::{ASKS, Haggler, Said, TAKE, WEIGHTS};
-use crate::net::{Adam, Net, PARAMS};
+use crate::net::{Adam, LOCKS, Net, PARAMS};
 use crate::rng::Rng;
 use crate::rules::Rules;
 use crate::search::QUICK;
 use crate::state::{DRAW, MAXP, NONE, State};
 use std::sync::{Arc, Barrier, Mutex, RwLock};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::ops::Range;
 use std::time::Instant;
 
 /// Runs `f(0..n)` across threads and returns results in order.
@@ -52,6 +53,10 @@ pub struct Opts {
     pub patience: f32,
     /// Take the luck of the dice out of what games teach.
     pub luck: bool,
+    /// Only learn what positions are worth when some groups can't be traded.
+    pub never: bool,
+    /// Share of games where that comes up, next to normal ones.
+    pub locks: f32,
     /// Nets that show up as an opponent in some of the games.
     pub rivals: Vec<Arc<Net>>,
     /// Games to train for, instead of minutes.
@@ -67,7 +72,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { minutes: 10.0, threads: 1, games: 512, lr: 0.001, lambda: 0.8, explore: 0.01, patience: PATIENCE, luck: false, rivals: vec![], total: None, seed: 1, out: String::new(), tables: vec![2, 3, 4, 5], keep: 0.4, passes: 2.0 }
+        Opts { minutes: 10.0, threads: 1, games: 512, lr: 0.001, lambda: 0.8, explore: 0.01, patience: PATIENCE, luck: false, never: false, locks: 0.0, rivals: vec![], total: None, seed: 1, out: String::new(), tables: vec![2, 3, 4, 5], keep: 0.4, passes: 2.0 }
     }
 }
 
@@ -121,8 +126,26 @@ pub(crate) fn learn_from(r: &Rules, net: &Arc<Net>, agents: Vec<Agent>, learns: 
     let mut g = Game::new(r, agents, Rng::new(rng.next()));
     g.trail = Some(vec![]);
     g.book.effort = QUICK;
+    r.variant.start(&mut g);
+    if o.never || rng.unit() < o.locks {
+        g.trail = None;
+        let from = 10 + rng.below(150) as u32;
+        while !g.s.over() && g.s.rolls < from {
+            g.step();
+        }
+        let mut groups: Vec<usize> = (0..r.groups.len()).filter(|&x| !g.s.built(r, x) && r.groups[x].iter().any(|&sp| g.s.owner[sp] != NONE)).collect();
+        rng.shuffle(&mut groups);
+        // Deals are mostly over groups more than one player has a piece of.
+        groups.sort_by_key(|&x| {
+            let has = r.groups[x].iter().filter(|&&sp| g.s.owner[sp] != NONE).fold(0u8, |m, &sp| m | 1 << g.s.owner[sp]);
+            has.count_ones() < 2
+        });
+        groups.truncate(1 + rng.below(2));
+        g.s.locked = groups.iter().fold(0, |m, x| m | 1 << x);
+        g.trail = Some(vec![]);
+    }
     g.luck = o.luck.then(|| (net.clone(), [0.0; MAXP]));
-    g.play();
+    g.go_on();
     let trail = g.trail.take().unwrap();
     let end = g.luck.as_ref().map_or([0.0; MAXP], |x| x.1);
     // Cut short is not a tie. Learn from what the net makes of the position.
@@ -159,7 +182,7 @@ pub(crate) fn learn_from(r: &Rules, net: &Arc<Net>, agents: Vec<Agent>, learns: 
 const CHUNK: usize = 32;
 
 /// Runs `steps` updates on random batches from `pool`. Returns the mean loss.
-pub(crate) fn learn(r: &Rules, net: &mut Net, avg: &mut Net, adam: &mut Adam, pool: &[Sample], rng: &mut Rng, steps: usize, threads: usize, lr: f32) -> f32 {
+pub(crate) fn learn(r: &Rules, net: &mut Net, avg: &mut Net, adam: &mut Adam, pool: &[Sample], rng: &mut Rng, steps: usize, threads: usize, lr: f32, part: Range<usize>) -> f32 {
     let size = 1024;
     let picks: Vec<u32> = (0..steps * size).map(|_| rng.below(pool.len()) as u32).collect();
     let shared = RwLock::new(net);
@@ -212,6 +235,8 @@ pub(crate) fn learn(r: &Rules, net: &mut Net, avg: &mut Net, adam: &mut Adam, po
             }
             let mut w = shared.write().unwrap();
             Net::finish(&mut sum);
+            sum[..part.start].fill(0.0);
+            sum[part.end..].fill(0.0);
             adam.step(&mut w.w, &sum, lr);
             w.refresh();
             for (a, w) in avg.w.iter_mut().zip(&w.w) {
@@ -299,6 +324,9 @@ pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
         net.games += o.games as u64;
         played.iter().for_each(|p| look.add(p));
         said.extend(played.iter_mut().flat_map(|p| p.said.drain(..)));
+        if o.never {
+            said.clear();
+        }
         learn_haggling(&mut net.haggler, &mut talk, &mut said, anneal, &mut rng);
         let mut fresh = 0;
         for x in played.into_iter().flat_map(|p| p.samples) {
@@ -312,7 +340,7 @@ pub fn train(r: &Rules, start: Option<Net>, o: &Opts) -> Net {
         }
         let steps = ((fresh as f32 * o.passes) as usize / 1024).max(1);
         let clock = Instant::now();
-        let loss = if o.lr > 0.0 { learn(r, &mut net, &mut avg, &mut adam, &pool, &mut rng, steps, o.threads, o.lr * (0.05 + 0.95 * anneal)) } else { 0.0 };
+        let loss = if o.lr > 0.0 { learn(r, &mut net, &mut avg, &mut adam, &pool, &mut rng, steps, o.threads, o.lr * (0.05 + 0.95 * anneal), if o.never { LOCKS } else { 0..PARAMS }) } else { 0.0 };
         let study = clock.elapsed().as_secs_f32();
         net.refresh();
         avg.refresh();

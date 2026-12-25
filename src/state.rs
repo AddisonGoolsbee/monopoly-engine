@@ -34,6 +34,9 @@ pub struct State {
     pub hotels: i8,
     pub rolls: u32,
     pub debt: Debt,
+    /// Groups nobody will ever trade, one bit each. For asking what the game is
+    /// worth if a deal never happens.
+    pub locked: u16,
     /// Free for a variant to count things in.
     pub tags: [[u8; TAGS]; MAXP],
 }
@@ -57,6 +60,7 @@ impl State {
             hotels: r.hotels,
             rolls: 0,
             debt: Debt::default(),
+            locked: 0,
             tags: [[0; TAGS]; MAXP],
         }
     }
@@ -68,7 +72,7 @@ impl State {
             let x = (h[0] ^ a) as u128 * (h[1] ^ b) as u128;
             h = [x as u64 ^ b.rotate_left(29), (x >> 64) as u64 ^ a];
         };
-        let State { np, next, winner, alive, cash, pos, jail, jail_cards, owner, level, mort, pot, houses, hotels, rolls, debt, tags } = *self;
+        let State { np, next, winner, alive, cash, pos, jail, jail_cards, owner, level, mort, pot, houses, hotels, rolls, debt, locked, tags } = *self;
         let word = |b: &[u8]| b.iter().fold(0u64, |a, &b| a << 8 | b as u64);
         let mort = mort.map(|x| x as u8);
         for ((a, b), c) in owner.as_chunks::<8>().0.iter().zip(level.as_chunks::<8>().0).zip(mort.as_chunks::<8>().0) {
@@ -79,6 +83,7 @@ impl State {
             mix(c[0] as u32 as u64 | (c[1] as u32 as u64) << 32, c[2] as u32 as u64 | (c[3] as u32 as u64) << 32);
         }
         mix(word(&pos) << 16 | word(&jail_cards), word(&jail) << 16 | word(&[next, winner]));
+        mix(locked as u64, np as u64);
         mix(word(&alive.map(|x| x as u8)) << 8 | np as u64, word(&[houses as u8, hotels as u8, debt.who, debt.to]) | (debt.amount as u32 as u64) << 32);
         for t in tags.as_chunks::<2>().0 {
             mix(word(&t[0]), word(&t[1]));

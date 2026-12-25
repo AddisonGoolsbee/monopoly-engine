@@ -12,7 +12,9 @@ const PER_GROUP: usize = 7;
 /// Room for a variant's own facts. Zero in a normal game.
 pub const OTHER: usize = GROUP + GROUPS * PER_GROUP;
 pub const EXTRA: usize = 10;
-pub const INPUTS: usize = OTHER + EXTRA;
+/// How many a player has of a group nobody will ever trade.
+pub const LOCK: usize = OTHER + EXTRA;
+pub const INPUTS: usize = LOCK + GROUPS * 4;
 const MAX_ACTIVE: usize = 256;
 
 /// Sparse inputs for one player. Every player goes through the same weights.
@@ -71,6 +73,7 @@ pub struct Board {
     owner: [u8; SPACES],
     level: [u8; SPACES],
     mort: [u8; SPACES],
+    locked: u16,
     parts: [Part; GROUPS],
     rent: [f32; LOOP],
     owns: [i32; LOOP],
@@ -119,7 +122,7 @@ fn changed(a: &[u8; SPACES], b: &[u8; SPACES]) -> u64 {
 impl Default for Board {
     /// Matches no real position, so the first `update` does every group.
     fn default() -> Self {
-        Board { owner: [NONE - 1; SPACES], level: [0; SPACES], mort: [0; SPACES], parts: [Part::default(); GROUPS], rent: [0.0; LOOP], owns: [-1; LOOP], all: Part::default() }
+        Board { owner: [NONE - 1; SPACES], level: [0; SPACES], mort: [0; SPACES], locked: 0, parts: [Part::default(); GROUPS], rent: [0.0; LOOP], owns: [-1; LOOP], all: Part::default() }
     }
 }
 
@@ -128,11 +131,11 @@ impl Board {
     pub fn update(&mut self, r: &Rules, s: &State) -> u32 {
         let mort = s.mort.map(|x| x as u8);
         let mut spaces = changed(&self.owner, &s.owner) | changed(&self.level, &s.level) | changed(&self.mort, &mort);
-        if spaces == 0 {
+        let mut groups = (self.locked ^ s.locked) as u32;
+        if spaces == 0 && groups == 0 {
             return 0;
         }
-        (self.owner, self.level, self.mort) = (s.owner, s.level, mort);
-        let mut groups = 0u32;
+        (self.owner, self.level, self.mort, self.locked) = (s.owner, s.level, mort, s.locked);
         while spaces != 0 {
             let sp = spaces.trailing_zeros() as usize;
             spaces &= spaces - 1;
@@ -196,6 +199,9 @@ pub fn group_facts(r: &Rules, s: &State, g: usize, mut on: impl FnMut(usize, usi
             let at = GROUP + g * PER_GROUP;
             on(p, at + mine.min(4) - 1);
             on(p, at + if mine == r.groups[g].len() { 4 } else if !free { 5 } else { 6 });
+            if s.locked >> g & 1 == 1 {
+                on(p, LOCK + g * 4 + mine.min(4) - 1);
+            }
         }
     }
 }
