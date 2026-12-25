@@ -5,7 +5,7 @@ use crate::rng::Rng;
 use crate::rules::{Card, Heir, Kind, Rules, SPACES, TradeItem};
 use crate::state::{DRAW, Debt, MAXP, NONE, POT, State};
 use crate::search::{Book, fee};
-use crate::trade::{Deal, seats};
+use crate::trade::{Deal, bits, seats, tradeable};
 use crate::variant::Walk;
 use std::sync::Arc;
 
@@ -61,6 +61,8 @@ pub enum Event<'e> {
     Deal(&'e Deal),
     /// About to buy the deed they're on for somebody else. The deal comes next.
     BuysFor(&'e Deal),
+    /// Makes a move because somebody paid for it.
+    Favor(Act, &'e Deal),
     Broke,
     /// A variant telling what happened, after the player's name.
     Say(&'e str),
@@ -191,6 +193,9 @@ impl<'a> Game<'a> {
             self.s.next = p as u8;
             self.mark();
             self.again = doubles > 0;
+            if !self.again {
+                self.s.did = 0;
+            }
             self.r.variant.turn(self, p);
             if self.s.over() || self.s.next != p as u8 {
                 return;
@@ -321,7 +326,65 @@ impl<'a> Game<'a> {
         v
     }
 
+    /// "Give me $200 and I'll do it." Strikes the best deal of that kind that
+    /// beats what `p` would do alone, for them and for whoever pays.
+    fn favor(&mut self, p: usize) -> bool {
+        let r = self.r;
+        if self.s.over() || self.s.players().count() < 3 || !r.allows(TradeItem::Cash) {
+            return false;
+        }
+        let mut can = vec![];
+        r.variant.favors(r, &self.s, p, &mut can);
+        // Training samples it, like other deals.
+        if can.is_empty() || self.trail.is_some() && self.rng.below(3) != 0 {
+            return false;
+        }
+        let Some(net) = self.agents[p].net() else { return false };
+        let see = |s: &State, me: usize| r.variant.seen(s, me);
+        let alone = |net: &Net, me: usize| self.opts.iter().filter(|o| o.risk.is_none()).map(|o| guess(net, r, &see(&o.state, me))).max_by(|a, b| a[p].total_cmp(&b[p])).unwrap();
+        let mine = alone(&net, p);
+        let joint = |v: &[f32; MAXP], q: usize| v[p] + v[q] - mine[p] - mine[q];
+        let mut leads: Vec<(f32, usize, usize)> = vec![];
+        for (i, o) in can.iter().enumerate() {
+            let v = guess(&net, r, &see(&o.state, p));
+            leads.extend(self.s.players().filter(|&q| q != p).map(|q| (joint(&v, q), i, q)).filter(|x| x.0 > 0.0));
+        }
+        leads.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut best: Option<(f32, usize, usize, Deal)> = None;
+        for &(_, i, q) in leads.iter().take(4) {
+            let t = see(&can[i].state, p);
+            // For cash, or one of their deeds with cash either way.
+            let mut pays = vec![Deal::EMPTY];
+            pays.extend(bits(tradeable(r, &t, q)).map(|x| Deal::EMPTY.send(x, q, p)));
+            for pay in pays {
+                let Some(gain) = pay.apply(r, &t).map(|t| joint(&guess(&net, r, &t), q)) else { continue };
+                if gain < 2.0 * EDGE || best.as_ref().is_some_and(|b| gain < 2.0 * b.0) {
+                    continue;
+                }
+                let least = if pay.moves == 0 { 0 } else { -t.cash[p] };
+                if let Some((gain, cash)) = fee(&net, r, &t, &mine, &pay, p, q, 100, least)
+                    && best.as_ref().is_none_or(|b| gain > b.0)
+                {
+                    best = Some((gain, i, q, pay.pay(q, p, cash)));
+                }
+            }
+        }
+        let Some((_, i, q, deal)) = best else { return false };
+        let Some(after) = deal.apply(r, &can[i].state) else { return false };
+        // Whoever pays checks it with their own net.
+        let Some(theirs) = self.agents[q].net() else { return false };
+        if guess(&theirs, r, &see(&after, q))[q] - alone(&theirs, q)[q] < EDGE {
+            return false;
+        }
+        self.s = after;
+        self.tally.deals += 1;
+        self.event(p, Event::Favor(can[i].act, &deal));
+        self.s.check_win(r);
+        true
+    }
+
     fn manage(&mut self, p: usize, before_roll: bool) {
+        let mut asks = before_roll;
         for _ in 0..12 {
             if self.s.over() || !self.s.alive[p] {
                 return;
@@ -330,6 +393,11 @@ impl<'a> Game<'a> {
             if before_roll {
                 self.r.variant.moves(self.r, &self.s, p, &mut self.opts);
             }
+            if asks && self.favor(p) {
+                continue;
+            }
+            asks = false;
+            self.r.variant.notices(self.r, &self.s, p, &mut self.opts);
             if self.ask(p, false) == Act::Hold || self.s.next != p as u8 && before_roll {
                 return;
             }
@@ -565,6 +633,7 @@ impl<'a> Game<'a> {
     pub fn offer_deed(&mut self, p: usize, sp: usize) {
         let r = self.r;
         options::buy(r, &self.s, p, sp, &mut self.opts);
+        r.variant.notices(r, &self.s, p, &mut self.opts);
         if self.buy_for(p, sp) {
             self.bought = true;
             return;
@@ -592,7 +661,7 @@ impl<'a> Game<'a> {
         let mut best: Option<(f32, Deal)> = None;
         for q in self.s.players().filter(|&q| q != p) {
             let deal = Deal::EMPTY.send(sp, p, q);
-            if let Some((gain, pay)) = fee(&net, r, &seen, &alone, &deal, p, q)
+            if let Some((gain, pay)) = fee(&net, r, &seen, &alone, &deal, p, q, r.board[sp].price, (-seen.cash[p]).max(0))
                 && best.as_ref().is_none_or(|b| gain > b.0)
             {
                 best = Some((gain, deal.pay(q, p, pay)));

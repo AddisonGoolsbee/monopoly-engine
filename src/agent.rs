@@ -47,6 +47,8 @@ pub struct Agent {
     pub wild: f32,
     /// Always or never makes some move, to see what choosing is worth.
     pub habit: Option<Habit>,
+    /// Names a winning price whenever there is one, even if it'll look like a trap.
+    pub bold: bool,
     /// Leans this player toward stubborn or soft for a whole training game.
     mood: f32,
     /// How far into the game it is, when what gets said should be kept.
@@ -132,7 +134,7 @@ pub fn outcome(s: &State) -> [f32; MAXP] {
 impl Agent {
     pub fn new(brain: Brain, me: usize, explore: f32, mut rng: Rng) -> Self {
         let mood = if explore > 0.0 && rng.unit() < 0.3 { rng.normal() * 1.5 } else { 0.0 };
-        Agent { brain, me, explore, wild: if explore > 0.0 { 0.02 } else { 0.0 }, habit: None, mood, clock: None, said: vec![], luck: 0.0, spoke: 0, force: None, rng, last: None }
+        Agent { brain, me, explore, wild: if explore > 0.0 { 0.02 } else { 0.0 }, habit: None, bold: false, mood, clock: None, said: vec![], luck: 0.0, spoke: 0, force: None, rng, last: None }
     }
 
     pub fn net(&self) -> Option<Arc<Net>> {
@@ -214,6 +216,10 @@ impl Agent {
                 if self.rng.unit() < self.wild {
                     return self.random_deal(r, s);
                 }
+                if let Some(d) = self.finish(&net, r, s, book, no, None) {
+                    self.last = Some(d);
+                    return self.last;
+                }
                 let look = r.variant.looks(s, me);
                 let s = &r.variant.seen(s, me);
                 let with = s.players().fold(0, |m, p| m | 1 << p) & !no;
@@ -240,12 +246,18 @@ impl Agent {
                 if bot_gain(r, s, deal, me) > 0.0 { Reply::Accept } else { Reply::Reject }
             }
             Brain::Net(net) => {
+                let exact = (round == 0).then(|| self.finish(&net, r, s, book, 0, Some(deal))).flatten();
                 let look = r.variant.looks(s, me);
                 let s = &r.variant.seen(s, me);
                 let Some(t) = deal.apply(r, s) else { return Reply::Reject };
                 let who = deal.members();
                 let v0 = guess(&net, r, s);
-                let v1 = guess(&net, r, &t);
+                let mut v1 = guess(&net, r, &t);
+                if let Some(d) = exact.filter(|d| d != deal && v1[me] < 1.0) {
+                    self.last = Some(d);
+                    return Reply::Counter(d);
+                }
+                v1[me] *= 1.0 - r.variant.catch(r, s, &t, deal, me, v1[me] - v0[me]);
                 let mine = v1[me] - v0[me];
                 if mine > -0.1 && self.rng.unit() < self.wild {
                     return Reply::Accept;
@@ -276,6 +288,46 @@ impl Agent {
                 }
             }
         }
+    }
+
+    /// A two player deal that leaves this player with the exact cash that wins,
+    /// if the other side would like it going by what everyone can see. With
+    /// `about`, only what's already on the table with other cash.
+    fn finish(&self, net: &Net, r: &Rules, s: &State, book: &mut Book, no: u8, about: Option<&Deal>) -> Option<Deal> {
+        let me = self.me;
+        let need = r.variant.goal(s, me)? - s.cash[me];
+        let table = r.variant.seen(s, MAXP);
+        let before = value(net, r, &table);
+        let refused = book.refused(s);
+        let mut best: Option<(f32, Deal)> = None;
+        let mut tried = |deal: Deal, q: usize| {
+            let deal = deal.assets();
+            if refused.iter().any(|d| d.same_assets(&deal)) {
+                return;
+            }
+            // Whoever gets a mortgaged deed pays interest on it.
+            let fees: i32 = bits(deal.moves).filter(|&x| x < SPACES && s.mort[x] && deal.to[x] as usize == me).map(|x| r.variant.interest(r, s, x)).sum();
+            let deal = deal.pay(q, me, need + fees);
+            let Some(after) = deal.apply(r, &table) else { return };
+            let gain = value(net, r, &after)[q] - before[q];
+            let trap = if self.bold { 0.0 } else { r.variant.catch(r, &table, &after, &deal, q, gain) };
+            let gain = (before[q] + gain) * (1.0 - trap) - before[q];
+            if gain > best.map_or(EDGE, |b| b.0) {
+                best = Some((gain, deal));
+            }
+        };
+        if let Some(d) = about {
+            let who = d.members();
+            if who.count_ones() == 2 {
+                tried(*d, seats(who).find(|&q| q != me)?);
+            }
+        } else {
+            for q in s.players().filter(|&q| q != me && no >> q & 1 == 0) {
+                let (from, to) = if need > 0 { (me, q) } else { (q, me) };
+                bits(tradeable(r, s, from)).for_each(|x| tried(Deal::EMPTY.send(x, from, to), q));
+            }
+        }
+        best.map(|b| b.1)
     }
 
     /// Picks what to say, and keeps it for learning.

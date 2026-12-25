@@ -57,9 +57,17 @@ impl Opt {
 
 /// Voluntary moves: build, sell, mortgage, unmortgage, leave jail.
 pub fn manage(r: &Rules, s: &State, p: usize, before_roll: bool, out: &mut Vec<Opt>) {
+    let mut now = *s;
+    now.forget();
+    let s = &now;
     out.clear();
     out.push(Opt::new(Act::Hold, *s));
-    let mut add = |act, state: State| out.push(Opt::new(act, state));
+    let undo = r.variant.can_undo();
+    let mut add = |act, state: State| {
+        if undo || !state.undid() {
+            out.push(Opt::new(act, state));
+        }
+    };
     if before_roll && s.jail[p] > 0 {
         if let Some(d) = s.jail_cards.iter().position(|&c| c == p as u8) {
             let mut t = *s;
@@ -81,8 +89,7 @@ pub fn manage(r: &Rules, s: &State, p: usize, before_roll: bool, out: &mut Vec<O
             let mut t = *s;
             for &sp in &r.groups[g] {
                 if set && t.mort[sp] && r.variant.can_buy_back(s, sp) {
-                    t.mort[sp] = false;
-                    t.cash[p] -= r.buyback(s, sp);
+                    t.redeem(r, sp);
                 }
             }
             let mut n = 0;
@@ -123,8 +130,7 @@ pub fn manage(r: &Rules, s: &State, p: usize, before_roll: bool, out: &mut Vec<O
         if s.mort[sp] {
             if s.cash[p] >= r.buyback(s, sp) && r.variant.can_buy_back(s, sp) {
                 let mut t = *s;
-                t.mort[sp] = false;
-                t.cash[p] -= r.buyback(s, sp);
+                t.redeem(r, sp);
                 add(Act::Unmortgage(sp), t);
             }
         } else if s.can_mortgage(r, sp) {

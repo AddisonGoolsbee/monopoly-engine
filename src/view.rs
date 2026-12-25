@@ -237,6 +237,10 @@ impl<'a> Recorder<'a> {
                 let text = format!("{who} will buy {} for {q}, for ${}", self.sp(sp), d.cash[p]);
                 self.add("offer", Some(p), text, format!("{who} pays the bank ${}.", r.board[sp].price), s).deal = Some(*d);
             }
+            Event::Favor(a, d) => {
+                let q = seats(d.members()).find(|&q| q != p).map_or(String::new(), name);
+                self.add("deal", Some(p), format!("{who} {} because {q} paid for it", a.describe(r)), String::new(), s).deal = Some(*d);
+            }
             Event::Offer(d) => {
                 self.catch_up(s);
                 if s.debt.amount == 0 {

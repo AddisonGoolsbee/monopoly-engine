@@ -255,6 +255,7 @@ pub fn watch(r: &Rules, net: &Arc<Net>, seed: u64) {
             Event::Landed(sp) => println!("     {who} on {}", r.board[sp].name),
             Event::Paid(x, to) => println!("     {who} pays ${x}{}", if (to as usize) < MAXP { format!(" to {}", name(to as usize)) } else { String::new() }),
             Event::BuysFor(d) => println!("  ?  {who} buys it for someone else: {}", d.describe(r)),
+            Event::Favor(a, d) => println!("  =  {who} {} for a price: {}", a.describe(r), d.describe(r)),
             Event::Offer(d) => println!("  ?  {who} offers: {}", d.describe(r)),
             Event::Countered(d) => println!("  ?  {who} counters: {}", d.describe(r)),
             Event::Refused => println!("  x  {who} refuses"),

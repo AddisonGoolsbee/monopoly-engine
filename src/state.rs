@@ -4,8 +4,14 @@ pub const MAXP: usize = 6;
 pub const NONE: u8 = 255;
 pub const POT: u8 = 254;
 pub const DRAW: u8 = 253;
-pub const TAGS: usize = 12;
+pub const TAGS: usize = 16;
 pub const TABLE: usize = 4;
+
+// Bits of `State::did`: a deed by its space, then groups.
+const SOLD: usize = SPACES;
+const BUILT: usize = SOLD + GROUPS;
+/// Something this turn took back something else this turn.
+const UNDID: u64 = 1 << 63;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Debt {
@@ -39,6 +45,9 @@ pub struct State {
     pub tags: [[u8; TAGS]; MAXP],
     /// The same, for the whole table.
     pub table: [u8; TABLE],
+    /// Deeds mortgaged or bought back this turn, and groups that sold or built.
+    /// No net sees it, so it's not in `key`.
+    pub did: u64,
 }
 
 impl State {
@@ -62,6 +71,7 @@ impl State {
             debt: Debt::default(),
             tags: [[0; TAGS]; MAXP],
             table: [0; TABLE],
+            did: 0,
         }
     }
 
@@ -72,7 +82,7 @@ impl State {
             let x = (h[0] ^ a) as u128 * (h[1] ^ b) as u128;
             h = [x as u64 ^ b.rotate_left(29), (x >> 64) as u64 ^ a];
         };
-        let State { np, next, winner, alive, cash, pos, jail, jail_cards, owner, level, mort, pot, houses, hotels, rolls, debt, tags, table } = *self;
+        let State { np, next, winner, alive, cash, pos, jail, jail_cards, owner, level, mort, pot, houses, hotels, rolls, debt, tags, table, did: _ } = *self;
         let word = |b: &[u8]| b.iter().fold(0u64, |a, &b| a << 8 | b as u64);
         let mort = mort.map(|x| x as u8);
         for ((a, b), c) in owner.as_chunks::<8>().0.iter().zip(level.as_chunks::<8>().0).zip(mort.as_chunks::<8>().0) {
@@ -190,7 +200,29 @@ impl State {
         r.groups[r.board[sp].group].iter().any(|&i| self.level[i] > 0 && self.owner[i] == self.owner[sp]) || r.variant.locks(r, self, sp)
     }
 
+    /// Marks `bit` as done this turn. `against` is what it would take back.
+    fn mark(&mut self, bit: usize, against: usize) {
+        self.did |= 1 << bit | if self.did >> against & 1 == 1 { UNDID } else { 0 };
+    }
+
+    /// Did anything since `forget` take back something from earlier this turn?
+    pub fn undid(&self) -> bool {
+        self.did & UNDID != 0
+    }
+
+    pub fn forget(&mut self) {
+        self.did &= !UNDID;
+    }
+
+    /// Pays off a mortgage.
+    pub fn redeem(&mut self, r: &Rules, sp: usize) {
+        self.mark(sp, sp);
+        self.cash[self.owner[sp] as usize] -= r.buyback(self, sp);
+        self.mort[sp] = false;
+    }
+
     pub fn mortgage(&mut self, r: &Rules, sp: usize) {
+        self.mark(sp, sp);
         self.mort[sp] = true;
         self.cash[self.owner[sp] as usize] += r.board[sp].mortgage;
     }
@@ -218,6 +250,7 @@ impl State {
     }
 
     pub fn build(&mut self, r: &Rules, sp: usize) {
+        self.mark(BUILT + r.board[sp].group, SOLD + r.board[sp].group);
         if self.level[sp] == 4 {
             self.houses += 4;
             self.hotels -= 1;
@@ -234,6 +267,7 @@ impl State {
 
     /// Sells one level. A hotel falls further when the bank is short of houses.
     pub fn sell(&mut self, r: &Rules, sp: usize) {
+        self.mark(SOLD + r.board[sp].group, BUILT + r.board[sp].group);
         let from = self.level[sp];
         let to = if from == 5 { self.houses.clamp(0, 4) as u8 } else { from - 1 };
         if from == 5 {

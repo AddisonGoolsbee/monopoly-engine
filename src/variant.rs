@@ -6,6 +6,7 @@ use crate::game::Game;
 use crate::options::{Act, Opt};
 use crate::rules::{Heir, Rules};
 use crate::state::{MAXP, NONE, POT, State};
+use crate::trade::Deal;
 
 /// Added up already, by player.
 pub struct Totals {
@@ -35,6 +36,32 @@ pub trait Variant: Send + Sync {
 
     /// More choices for the menu `p` gets before rolling.
     fn moves(&self, _r: &Rules, _s: &State, _p: usize, _out: &mut Vec<Opt>) {}
+
+    /// Can a player buy back a deed they mortgaged this turn, or sell houses they
+    /// just built, or the other way around?
+    fn can_undo(&self) -> bool {
+        true
+    }
+
+    /// The menu `p` is about to pick from, to keep track of what people do.
+    /// Changing the states changes what each choice leads to.
+    fn notices(&self, _r: &Rules, _s: &State, _p: usize, _opts: &mut [Opt]) {}
+
+    /// An exact amount of cash that wins for `p`, if there is one.
+    fn goal(&self, _s: &State, _p: usize) -> Option<i32> {
+        None
+    }
+
+    /// The odds that saying yes to `deal` hands somebody else the game, going by
+    /// what `me` can see. `after` is where it leads and `gain` what it does for
+    /// their odds otherwise.
+    fn catch(&self, _r: &Rules, _s: &State, _after: &State, _deal: &Deal, _me: usize, _gain: f32) -> f32 {
+        0.0
+    }
+
+    /// Moves `p` could make right now that someone else might pay for, or pay to
+    /// put a stop to.
+    fn favors(&self, _r: &Rules, _s: &State, _p: usize, _out: &mut Vec<Opt>) {}
 
     /// `p` is done trading and building and is about to roll.
     fn before_roll(&self, _g: &mut Game, _p: usize) {}

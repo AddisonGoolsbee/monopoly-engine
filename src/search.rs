@@ -148,7 +148,7 @@ impl Book {
         self.refused.push((s.rolls, d.assets()));
     }
 
-    fn refused(&mut self, s: &State) -> Vec<Deal> {
+    pub fn refused(&mut self, s: &State) -> Vec<Deal> {
         let fresh = s.rolls.saturating_sub(2 * s.np as u32);
         self.refused.retain(|x| x.0 > fresh);
         self.refused.iter().map(|x| x.1).collect()
@@ -471,12 +471,12 @@ fn cover(deal: &Deal, who: u8, paid: &Odds, purse: &[i32; MAXP]) -> Deal {
     d
 }
 
-/// What `q` should pay `p` for the deed in `deal`, splitting the gain over
-/// `alone` evenly. Returns the smaller gain and the payment, or None if they
+/// What `q` should pay `p` on top of `deal`, splitting the gain over `alone`
+/// evenly. `start` is a first guess and `least` the lowest it can go. Returns the smaller gain and the payment, or None if they
 /// can't both come out ahead.
-pub fn fee(net: &Net, r: &Rules, s: &State, alone: &Odds, deal: &Deal, p: usize, q: usize) -> Option<(f32, i32)> {
-    let (least, most) = ((-s.cash[p]).max(0), s.cash[q]);
-    let mut pay = r.board[deal.moves.trailing_zeros() as usize].price;
+pub fn fee(net: &Net, r: &Rules, s: &State, alone: &Odds, deal: &Deal, p: usize, q: usize, start: i32, least: i32) -> Option<(f32, i32)> {
+    let most = s.cash[q];
+    let mut pay = start;
     let mut best: Option<(f32, i32)> = None;
     let mut last: Option<(i32, f32)> = None;
     let mut slope = 0.0006;
