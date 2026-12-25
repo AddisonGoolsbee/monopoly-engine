@@ -9,7 +9,7 @@
 //! weights of the haggling net (`haggle.rs`), then the main ones, all little
 //! endian f32.
 
-use crate::features::{Active, Board, EXTRA, Features, INPUTS, OTHER, SCALARS, extras, group_facts, numbers, place};
+use crate::features::{Active, Board, Dues, GROUP_MOST, Part, EXTRA, Features, INPUTS, OTHER, SCALARS, extras, group_facts, numbers, place};
 use crate::haggle::Haggler;
 use crate::rules::{GROUPS, Rules};
 use crate::rng::Rng;
@@ -126,9 +126,11 @@ pub struct Memory {
     /// Which weights and which rules this is for.
     of: (u64, u64, usize),
     board: Board,
-    groups: [[[f32; H1]; MAXP]; GROUPS],
-    /// Who has a deed in each group, one bit each.
-    holds: [u8; GROUPS],
+    /// Each group the ways it's been lately. Players mostly weigh a few changes
+    /// against each other, so the same ones keep coming back.
+    ways: Box<[[Way; WAYS]; GROUPS]>,
+    /// Which way each group is now.
+    now: [u8; GROUPS],
     sums: [[f32; H1]; MAXP],
     /// Answers to whole positions. Players often come back to one, like when
     /// they hold after a move or a deal falls through.
@@ -136,10 +138,36 @@ pub struct Memory {
 }
 
 const SEEN: usize = 1024;
+const WAYS: usize = 32;
+
+/// One group with certain owners, houses and mortgages, and what follows from it.
+#[derive(Clone, Copy)]
+struct Way {
+    /// All of those, packed. Zero is empty.
+    key: u64,
+    sums: [[f32; H1]; MAXP],
+    /// Who has a deed in it, one bit each.
+    holds: u8,
+    part: Part,
+    dues: Dues,
+}
+
+impl Way {
+    const NONE: Way = Way { key: 0, sums: [[0.0; H1]; MAXP], holds: 0, part: Part::NONE, dues: [0.0; GROUP_MOST] };
+
+    fn key(r: &Rules, s: &State, g: usize) -> u64 {
+        r.groups[g].iter().fold(1, |k, &sp| k << 12 | (s.owner[sp] as u64) << 4 | (s.level[sp] as u64) << 1 | s.mort[sp] as u64)
+    }
+}
 
 impl Memory {
     fn reset(&mut self, of: (u64, u64, usize)) {
-        *self = Memory { of, ..Memory::default() };
+        self.of = of;
+        self.board = Board::default();
+        self.now = [0; GROUPS];
+        self.sums = [[0.0; H1]; MAXP];
+        self.seen.fill((0, [0.0; MAXP]));
+        self.ways.iter_mut().flatten().for_each(|w| (w.key, w.holds) = (0, 0));
     }
 
     pub fn is_for(&self, net: &Net, r: &Rules) -> bool {
@@ -149,7 +177,7 @@ impl Memory {
 
 impl Default for Memory {
     fn default() -> Self {
-        Memory { of: (0, 0, 0), board: Board::default(), groups: [[[0.0; H1]; MAXP]; GROUPS], holds: [0; GROUPS], sums: [[0.0; H1]; MAXP], seen: Box::new([(0, [0.0; MAXP]); SEEN]) }
+        Memory { of: (0, 0, 0), board: Board::default(), ways: Box::new([[Way::NONE; WAYS]; GROUPS]), now: [0; GROUPS], sums: [[0.0; H1]; MAXP], seen: Box::new([(0, [0.0; MAXP]); SEEN]) }
     }
 }
 
@@ -248,28 +276,38 @@ impl Net {
         if m.seen[slot].0 == key {
             return m.seen[slot].1;
         }
-        let new = m.board.update(r, s);
-        if new != 0 {
-            // Players who had something there, or do now.
-            let mut stale = 0u8;
-            for g in (0..GROUPS).filter(|g| new >> g & 1 == 1) {
-                let sums = &mut m.groups[g];
-                stale |= m.holds[g];
-                let mut holds = 0;
+        // Players who had something in a group that changed, or do now.
+        let mut stale = 0u8;
+        let Memory { board, ways, now, .. } = m;
+        let new = board.update_with(r, s, |g| {
+            let key = Way::key(r, s, g);
+            let i = (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 59) as usize;
+            stale |= ways[g][now[g] as usize].holds;
+            now[g] = i as u8;
+            let way = &mut ways[g][i];
+            if way.key != key {
+                (way.part, way.dues) = Board::part(r, s, g);
+                (way.key, way.holds) = (key, 0);
+                let Way { sums, holds, .. } = way;
                 group_facts(r, s, g, |p, at| {
-                    if holds >> p & 1 == 0 {
-                        holds |= 1 << p;
+                    if *holds >> p & 1 == 0 {
+                        *holds |= 1 << p;
                         sums[p] = [0.0; H1];
                     }
                     add(&mut sums[p], self.row(at));
                 });
-                m.holds[g] = holds;
-                stale |= holds;
             }
+            stale |= way.holds;
+            (way.part, way.dues)
+        });
+        if new != 0 {
             for p in (0..MAXP).filter(|p| stale >> p & 1 == 1) {
                 let mut sum = [0.0; H1];
-                for g in (0..GROUPS).filter(|&g| m.holds[g] >> p & 1 == 1) {
-                    add(&mut sum, &m.groups[g][p]);
+                for (ways, &i) in m.ways.iter().zip(&m.now) {
+                    let way = &ways[i as usize];
+                    if way.holds >> p & 1 == 1 {
+                        add(&mut sum, &way.sums[p]);
+                    }
                 }
                 m.sums[p] = sum;
             }
