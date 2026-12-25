@@ -294,7 +294,11 @@ fn one(r: &Rules, net: &Arc<Net>, seed: u64) -> One {
 }
 
 pub fn feel(r: &Rules, net: &Arc<Net>, games: usize, threads: usize, seed: u64) -> Feel {
-    let all = spread(threads, games, |i| one(r, net, seed * 1_000_003 + i as u64));
+    let mut all = spread(threads, games, |i| one(r, net, seed * 1_000_003 + i as u64));
+    let stuck = all.iter().filter(|x| !x.won).count() as f64 / games as f64;
+    all.retain(|x| x.won);
+    let games = all.len();
+    eprintln!("never ends {:.2}%, open and closed below are finished games only", 100.0 * stuck);
     let mut rolls: Vec<f64> = all.iter().map(|x| x.f.median).collect();
     rolls.sort_unstable_by(f64::total_cmp);
     let n = games as f64;
