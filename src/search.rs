@@ -106,8 +106,7 @@ fn slope(x: f32) -> f32 {
     x.clamp(0.00005, 0.003)
 }
 
-/// Which net found the deals, whether a debt was due, and who's looking when
-/// players see different things.
+/// Which net found the deals, whether a debt was due, and whose search it is.
 type Owner = (usize, bool, usize);
 
 #[derive(PartialEq, Clone)]
@@ -156,10 +155,10 @@ impl Book {
     }
 
     /// The best couple of deals for `me` with only players in `with`.
-    pub fn leads(&mut self, net: &Net, r: &Rules, s: &State, me: usize, with: u8) -> Vec<Plan> {
-        let refused = self.refused(s);
+    pub fn leads(&mut self, net: &Net, r: &Rules, look: &(State, usize), me: usize, with: u8) -> Vec<Plan> {
+        let refused = self.refused(&look.0);
         let compare = self.effort.compare;
-        self.deals(net, r, s, me)
+        self.deals(net, r, look)
             .iter()
             .filter(|p| p.who >> me & 1 == 1 && p.who & !with == 0 && !refused.iter().any(|d| d.same_assets(&p.deal)))
             .take(compare)
@@ -169,20 +168,20 @@ impl Book {
 
     /// What each side could gain elsewhere: the best gain per player in a deal
     /// for `me` without the others in `who`, and in one for them without `me`.
-    pub fn elsewhere(&mut self, net: &Net, r: &Rules, s: &State, me: usize, who: u8) -> [f32; 2] {
-        let refused = self.refused(s);
+    pub fn elsewhere(&mut self, net: &Net, r: &Rules, look: &(State, usize), me: usize, who: u8) -> [f32; 2] {
+        let refused = self.refused(&look.0);
         let (mine, them) = (1u8 << me, who & !(1 << me));
-        let good = self.deals(net, r, s, me);
+        let good = self.deals(net, r, look);
         [(mine, them), (them, mine)].map(|(has, not)| {
             let p = good.iter().find(|p| p.who & has != 0 && p.who & not == 0 && !refused.iter().any(|d| d.same_assets(&p.deal)));
             p.map_or(0.0, Plan::each)
         })
     }
 
-    fn deals(&mut self, net: &Net, r: &Rules, s: &State, me: usize) -> &[Plan] {
+    fn deals(&mut self, net: &Net, r: &Rules, (s, who): &(State, usize)) -> &[Plan] {
         let built = (0..r.groups.len()).fold(0, |m, g| m | (s.built(r, g) as u16) << g);
         let board = Board { owner: s.owner, built, cards: s.jail_cards, alive: s.alive, debt: s.debt };
-        let of = (net as *const Net as usize, s.debt.amount > 0, if r.variant.hides() { me } else { MAXP });
+        let of = (net as *const Net as usize, s.debt.amount > 0, *who);
         let old = self.pages.iter().position(|p| p.of == of);
         if let Some(i) = old {
             let p = &self.pages[i];

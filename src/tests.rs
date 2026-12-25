@@ -6,7 +6,7 @@ use crate::options::{self, Act};
 use crate::rng::Rng;
 use crate::rules::{Heir, Rules};
 use crate::search::{Ask, Book, best_offer};
-use crate::state::{Debt, NONE, State};
+use crate::state::{Debt, MAXP, NONE, State};
 use crate::trade::{Deal, seats, tradeable};
 use std::sync::Arc;
 
@@ -199,7 +199,7 @@ fn search_finds_deals_that_pay_everyone() {
     let mut found = 0;
     for me in 0..3 {
         let ask = Ask { net: &net, r: &r, s: &s, me, share: 0.5 };
-        let Some(d) = best_offer(&ask, &Book::default().leads(&net, &r, &s, me, 0b1111)) else { continue };
+        let Some(d) = best_offer(&ask, &Book::default().leads(&net, &r, &(s, MAXP), me, 0b1111)) else { continue };
         println!("P{me}: {}", d.describe(&r));
         assert!(d.legal(&r, &s), "{}", d.describe(&r));
         let after = value(&net, &r, &d.apply(&r, &s).unwrap());

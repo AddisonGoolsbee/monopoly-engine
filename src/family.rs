@@ -200,7 +200,11 @@ fn learn(tables: &[(Rules, &Mix)], now: &mut Family, avg: &mut Family, adam: &mu
     let next: Vec<AtomicUsize> = (0..steps).map(|_| AtomicUsize::new(0)).collect();
     let gate = Barrier::new(threads);
     // Small parts, taken as they come, so slow cores don't hold up the rest.
-    let parts = n.div_ceil(PART);
+    // What isn't learning would come out the same, so it's left out.
+    let parts: Vec<std::ops::Range<usize>> = (0..n / PARAMS)
+        .filter(|&k| live[k])
+        .flat_map(|k| (k * PARAMS..(k + 1) * PARAMS).step_by(PART).map(move |at| at..(at + PART).min((k + 1) * PARAMS)))
+        .collect();
     let taken: Vec<AtomicUsize> = (0..steps).map(|_| AtomicUsize::new(0)).collect();
     let losses = spread(threads, threads, |me| {
         let mut net = Net::new(0);
@@ -239,10 +243,7 @@ fn learn(tables: &[(Rules, &Mix)], now: &mut Family, avg: &mut Family, adam: &mu
             gate.wait();
             loop {
                 let i = taken[step].fetch_add(1, Ordering::Relaxed);
-                if i >= parts {
-                    break;
-                }
-                let at = i * PART..((i + 1) * PART).min(n);
+                let Some(at) = parts.get(i).cloned() else { break };
                 let sum = &mut sum[..at.len()];
                 sum.fill(0.0);
                 unsafe {

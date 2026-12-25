@@ -1,7 +1,7 @@
 //! Where another ruleset plugs in. Every method here is the normal rule, so a
 //! variant only writes the ones it changes. See `Rules::with`.
 
-use crate::features::EXTRA;
+use crate::features::Facts;
 use crate::game::Game;
 use crate::options::{Act, Opt};
 use crate::rules::{Heir, Rules};
@@ -13,6 +13,11 @@ pub struct Totals {
     pub worth: [i32; MAXP],
     /// What selling every house and mortgaging every deed would bring in.
     pub raise: [i32; MAXP],
+    pub deeds: [i32; MAXP],
+    /// Houses, with a hotel as 5.
+    pub houses: [i32; MAXP],
+    /// Mortgaged deeds.
+    pub pawned: [i32; MAXP],
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -148,6 +153,13 @@ pub trait Variant: Send + Sync {
         *s
     }
 
+    /// What `me` goes by when looking for deals, and whose search it is. Players
+    /// with the same answer share one, so only split it when what `me` knows
+    /// changes which deeds they want. `MAXP` is everyone's.
+    fn looks(&self, s: &State, _me: usize) -> (State, usize) {
+        (*s, MAXP)
+    }
+
     /// Lowest bid in an auction.
     fn auction_from(&self, _r: &Rules, _sp: usize) -> i32 {
         10
@@ -164,9 +176,9 @@ pub trait Variant: Send + Sync {
     }
 
     /// What the net should know about each player that a normal game doesn't
-    /// have. Return true after filling in `out`. This runs for every position
-    /// the net looks at, so keep it quick.
-    fn facts(&self, _r: &Rules, _s: &State, _t: &Totals, _out: &mut [[f32; EXTRA]; MAXP]) -> bool {
+    /// have. Return true after filling in `out`, which starts at zero. This runs
+    /// for every position the net looks at, so keep it quick.
+    fn facts(&self, _r: &Rules, _s: &State, _t: &Totals, _out: &mut Facts) -> bool {
         false
     }
 

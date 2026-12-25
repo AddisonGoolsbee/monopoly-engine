@@ -103,12 +103,14 @@ pub struct Part {
     deeds: [i32; 8],
     raise: [i32; 8],
     worth: [i32; 8],
+    houses: [i32; 8],
+    pawned: [i32; 8],
     free: i32,
 }
 const CENTS: f32 = 65536.0;
 
 impl Part {
-    pub const NONE: Part = Part { income: [0; 8], deeds: [0; 8], raise: [0; 8], worth: [0; 8], free: 0 };
+    pub const NONE: Part = Part { income: [0; 8], deeds: [0; 8], raise: [0; 8], worth: [0; 8], houses: [0; 8], pawned: [0; 8], free: 0 };
 
     fn swap(&mut self, old: &Part, new: &Part) {
         let f = |a: &mut [i32; 8], b: &[i32; 8], c: &[i32; 8]| *a = std::array::from_fn(|p| a[p] - b[p] + c[p]);
@@ -116,6 +118,8 @@ impl Part {
         f(&mut self.deeds, &old.deeds, &new.deeds);
         f(&mut self.raise, &old.raise, &new.raise);
         f(&mut self.worth, &old.worth, &new.worth);
+        f(&mut self.houses, &old.houses, &new.houses);
+        f(&mut self.pawned, &old.pawned, &new.pawned);
         self.free += new.free - old.free;
     }
 }
@@ -196,6 +200,8 @@ impl Board {
                 x.deeds[o] += 1;
                 x.raise[o] += level * b.house / 2 + if s.mort[sp] { 0 } else { b.mortgage };
                 x.worth[o] += b.price + level * b.house;
+                x.houses[o] += level;
+                x.pawned[o] += s.mort[sp] as i32;
             } else {
                 x.free += 1;
             }
@@ -369,11 +375,55 @@ pub fn numbers(r: &Rules, s: &State, b: &Board, out: &mut [[f32; SCALARS]; MAXP]
     }
 }
 
-/// A variant's own facts, if it has any.
-pub fn extras(r: &Rules, s: &State, b: &Board) -> Option<[[f32; EXTRA]; MAXP]> {
-    let mut out = [[0.0; EXTRA]; MAXP];
-    let worth = std::array::from_fn(|p| s.cash[p] + b.all.worth[p]);
-    r.variant.facts(r, s, &Totals { worth, raise: std::array::from_fn(|p| b.all.raise[p]) }, &mut out).then_some(out)
+/// A variant's own facts about each player. The first `FEW` are always added
+/// up. The rest only cost anything when they're not zero.
+#[derive(Clone)]
+pub struct Facts {
+    pub few: [[f32; FEW]; MAXP],
+    more: [Sparse; MAXP],
+}
+
+const MORE: usize = 64;
+#[derive(Clone, Copy)]
+struct Sparse {
+    n: usize,
+    at: [u8; MORE],
+    val: [f32; MORE],
+}
+
+impl Default for Facts {
+    fn default() -> Self {
+        Facts { few: [[0.0; FEW]; MAXP], more: [Sparse { n: 0, at: [0; MORE], val: [0.0; MORE] }; MAXP] }
+    }
+}
+
+impl Facts {
+    /// Tells the net fact `at` about `p`, from `FEW` up to `EXTRA`.
+    #[inline(always)]
+    pub fn tell(&mut self, p: usize, at: usize, val: f32) {
+        debug_assert!((FEW..EXTRA).contains(&at));
+        let x = &mut self.more[p];
+        let n = x.n & (MORE - 1);
+        x.at[n] = at as u8;
+        x.val[n] = val;
+        x.n = n + (val != 0.0) as usize;
+    }
+
+    /// The ones above `FEW` that aren't zero.
+    pub fn more(&self, p: usize) -> (&[u8], &[f32]) {
+        let x = &self.more[p];
+        (&x.at[..x.n], &x.val[..x.n])
+    }
+}
+
+/// Fills in a variant's own facts. False if it has none.
+pub fn extras(r: &Rules, s: &State, b: &Board, out: &mut Facts) -> bool {
+    out.few = [[0.0; FEW]; MAXP];
+    out.more.iter_mut().for_each(|x| x.n = 0);
+    let own = |x: &[i32; 8]| std::array::from_fn(|p| x[p]);
+    let mut worth = own(&b.all.worth);
+    worth.iter_mut().zip(s.cash).for_each(|(w, c)| *w += c);
+    r.variant.facts(r, s, &Totals { worth, raise: own(&b.all.raise), deeds: own(&b.all.deeds), houses: own(&b.all.houses), pawned: own(&b.all.pawned) }, out)
 }
 
 /// Every input that isn't zero, for learning.
@@ -389,15 +439,20 @@ pub fn extract(r: &Rules, s: &State, f: &mut Features) {
     }
     let mut x = [[0.0; SCALARS]; MAXP];
     numbers(r, s, &b, &mut x);
-    let extra = extras(r, s, &b);
+    let mut extra = Facts::default();
+    extras(r, s, &b, &mut extra);
     for p in s.players() {
         let a = &mut f.of[p];
         for (i, &x) in x[p].iter().enumerate() {
             a.push(i, x);
         }
         a.push(place(s, p), 1.0);
-        for (i, &x) in extra.iter().flat_map(|e| e[p].iter().enumerate()) {
+        for (i, &x) in extra.few[p].iter().enumerate() {
             a.push(OTHER + i, x);
+        }
+        let (at, val) = extra.more(p);
+        for (&i, &x) in at.iter().zip(val) {
+            a.push(OTHER + i as usize, x);
         }
     }
 }

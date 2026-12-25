@@ -214,12 +214,13 @@ impl Agent {
                 if self.rng.unit() < self.wild {
                     return self.random_deal(r, s);
                 }
+                let look = r.variant.looks(s, me);
                 let s = &r.variant.seen(s, me);
                 let with = s.players().fold(0, |m, p| m | 1 << p) & !no;
-                let leads = book.leads(&net, r, s, me, with);
+                let leads = book.leads(&net, r, &look, me, with);
                 let top = leads.first()?;
                 let before = guess(&net, r, s);
-                let other = book.elsewhere(&net, r, s, me, top.deal.members());
+                let other = book.elsewhere(&net, r, &look, me, top.deal.members());
                 let view = View { r, s, me, deal: &top.deal, round: 0, before: &before, bare: &top.odds, terms: None, other };
                 let did = self.say(&net, &view, ASK | 1 << WALK);
                 let share = *ASKS.get(did)?;
@@ -239,6 +240,7 @@ impl Agent {
                 if bot_gain(r, s, deal, me) > 0.0 { Reply::Accept } else { Reply::Reject }
             }
             Brain::Net(net) => {
+                let look = r.variant.looks(s, me);
                 let s = &r.variant.seen(s, me);
                 let Some(t) = deal.apply(r, s) else { return Reply::Reject };
                 let who = deal.members();
@@ -251,7 +253,7 @@ impl Agent {
                 let open = ASK | 1 << WALK | ((mine > EDGE) as u16) << TAKE;
                 let terms = std::array::from_fn(|p| v1[p] - v0[p]);
                 let bare = odds_change(&net, r, s, &v0, &deal.assets()).unwrap_or(terms);
-                let other = book.elsewhere(&net, r, s, me, who);
+                let other = book.elsewhere(&net, r, &look, me, who);
                 let view = View { r, s, me, deal, round: round + 1, before: &v0, bare: &bare, terms: Some(&terms), other };
                 let did = self.say(&net, &view, open);
                 if did == TAKE {
@@ -260,7 +262,7 @@ impl Agent {
                 let Some(&share) = ASKS.get(did) else { return Reply::Reject };
                 let ask = Ask { net: &net, r, s, me, share };
                 let counter = match price(&ask, &v0, deal, who, deal.cash.map(|c| c as f32), [0.0003; MAXP]) {
-                    None if round == 0 => best_offer(&ask, &book.leads(&net, r, s, me, who)),
+                    None if round == 0 => best_offer(&ask, &book.leads(&net, r, &look, me, who)),
                     same => same.map(|x| x.deal),
                 };
                 match counter {

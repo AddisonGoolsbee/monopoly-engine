@@ -9,7 +9,7 @@
 //! weights of the haggling net (`haggle.rs`), then the main ones, all little
 //! endian f32.
 
-use crate::features::{Active, Board, Dues, GROUP_MOST, Part, EXTRA, FEW, Features, INPUTS, OTHER, SCALARS, extras, group_facts, numbers, place};
+use crate::features::{Active, Board, Dues, GROUP_MOST, Part, FEW, Facts, Features, INPUTS, OTHER, SCALARS, extras, group_facts, numbers, place};
 use crate::haggle::Haggler;
 use crate::rules::{GROUPS, Rules};
 use crate::rng::Rng;
@@ -112,6 +112,12 @@ fn layer<const K: usize, const N: usize>(y: &[f32; N], x: &[f32; K], w: &[f32]) 
     std::array::from_fn(|j| even[j] + odd[j])
 }
 
+/// y + sum of x * row, for a few rows.
+#[inline(never)]
+fn add_rows(y: &mut [f32; H1], at: &[u8], x: &[f32], w: &[f32]) {
+    mix(y, at.len(), w, |k| (at[k] as usize, x[k]));
+}
+
 fn add<const N: usize>(y: &mut [f32; N], x: &[f32]) {
     let x: &[f32; N] = x.try_into().unwrap();
     for j in 0..N {
@@ -132,6 +138,7 @@ pub struct Memory {
     /// Which way each group is now.
     now: [u8; GROUPS],
     sums: [[f32; H1]; MAXP],
+    facts: Facts,
     /// Answers to whole positions. Players often come back to one, like when
     /// they hold after a move or a deal falls through.
     seen: Box<[(u64, [f32; MAXP]); SEEN]>,
@@ -178,7 +185,7 @@ impl Memory {
 
 impl Default for Memory {
     fn default() -> Self {
-        Memory { of: (0, 0, 0), board: Board::default(), ways: Box::new([[Way::NONE; WAYS]; GROUPS]), now: [0; GROUPS], sums: [[0.0; H1]; MAXP], seen: Box::new([(0, [0.0; MAXP]); SEEN]) }
+        Memory { of: (0, 0, 0), board: Board::default(), ways: Box::new([[Way::NONE; WAYS]; GROUPS]), now: [0; GROUPS], sums: [[0.0; H1]; MAXP], facts: Facts::default(), seen: Box::new([(0, [0.0; MAXP]); SEEN]) }
     }
 }
 
@@ -311,17 +318,17 @@ impl Net {
         }
         let mut x = [[0.0; SCALARS]; MAXP];
         numbers(r, s, &m.board, &mut x);
-        let extra = extras(r, s, &m.board);
+        let any = extras(r, s, &m.board, &mut m.facts);
         let mut h1 = [[0.0f32; H1]; MAXP];
         let mut sum = [0.0f32; H1];
         for p in s.players() {
             let mut h = layer(&m.sums[p], &x[p], &self.w[..SCALARS * H1]);
             add(&mut h, self.row(place(s, p)));
-            if let Some(e) = &extra {
-                let (few, more) = (e[p].first_chunk::<FEW>().unwrap(), e[p].last_chunk::<{ EXTRA - FEW }>().unwrap());
-                h = layer(&h, few, &self.w[OTHER * H1..(OTHER + FEW) * H1]);
-                if more.iter().any(|&x| x != 0.0) {
-                    h = layer(&h, more, &self.w[(OTHER + FEW) * H1..(OTHER + EXTRA) * H1]);
+            if any {
+                h = layer(&h, &m.facts.few[p], &self.w[OTHER * H1..(OTHER + FEW) * H1]);
+                let (at, val) = m.facts.more(p);
+                if !at.is_empty() {
+                    add_rows(&mut h, at, val, &self.w[OTHER * H1..INPUTS * H1]);
                 }
             }
             h1[p] = h.map(|x| x.max(0.0));
