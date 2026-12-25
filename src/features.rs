@@ -3,18 +3,20 @@ use crate::state::{MAXP, NONE, State};
 use crate::variant::Totals;
 
 pub const SCALARS: usize = 28;
-const POS: usize = SCALARS;
-const OWN: usize = POS + SPACES;
-const MORT: usize = OWN + SPACES;
-const LEVEL: usize = MORT + SPACES;
-const GROUP: usize = LEVEL + SPACES * 5;
+pub const POS: usize = SCALARS;
+pub const OWN: usize = POS + SPACES;
+pub const MORT: usize = OWN + SPACES;
+pub const LEVEL: usize = MORT + SPACES;
+pub const GROUP: usize = LEVEL + SPACES * 5;
 const PER_GROUP: usize = 7;
 /// Room for a variant's own facts. Zero in a normal game.
 pub const OTHER: usize = GROUP + GROUPS * PER_GROUP;
 pub const EXTRA: usize = 10;
 /// Houses and hotels the bank has left.
 pub const LEFT: usize = OTHER + EXTRA;
-pub const INPUTS: usize = LEFT + 2;
+/// Houses by group: everyone's streets there have at least this many.
+pub const TOWN: usize = LEFT + 2;
+pub const INPUTS: usize = TOWN + GROUPS * 5;
 /// Facts about one player's stake in one color group, the same list for all.
 pub const STAKE: usize = 24;
 const MAX_ACTIVE: usize = 256;
@@ -197,8 +199,10 @@ pub fn group_facts(r: &Rules, s: &State, g: usize, mut on: impl FnMut(usize, usi
             on(o, LEVEL + sp * 5 + l);
         }
     }
+    let least = r.groups[g].iter().map(|&sp| s.level[sp] as usize).sum::<usize>() / r.groups[g].len();
     for (p, &mine) in held.iter().enumerate() {
         if mine > 0 {
+            (0..least).for_each(|l| on(p, TOWN + g * 5 + l));
             let at = GROUP + g * PER_GROUP;
             on(p, at + mine.min(4) - 1);
             on(p, at + if mine == r.groups[g].len() { 4 } else if !free { 5 } else { 6 });

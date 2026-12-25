@@ -71,11 +71,11 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { minutes: 10.0, threads: 1, games: 512, lr: 0.001, lambda: 0.8, explore: 0.01, patience: PATIENCE, luck: false, shape: Shape { width: 32, deep: false, shared: false, left: false }, bots: 0.0, rivals: vec![], total: None, seed: 1, out: String::new(), tables: vec![2, 3, 4, 5], keep: 0.4, passes: 2.0 }
+        Opts { minutes: 10.0, threads: 1, games: 512, lr: 0.001, lambda: 0.8, explore: 0.01, patience: PATIENCE, luck: false, shape: Shape { width: 32, deep: false, shared: false, left: false, slim: false }, bots: 0.0, rivals: vec![], total: None, seed: 1, out: String::new(), tables: vec![2, 3, 4, 5], keep: 0.4, passes: 2.0 }
     }
 }
 
-pub(crate) struct Sample {
+pub struct Sample {
     pub s: State,
     pub y: [f32; MAXP],
     /// The one seat whose odds matter, if not everyone's.
@@ -167,7 +167,7 @@ pub(crate) fn learn_from(r: &Rules, net: &Arc<Net>, agents: Vec<Agent>, learns: 
 const CHUNK: usize = 32;
 
 /// Runs `steps` updates on random batches from `pool`. Returns the mean loss.
-pub(crate) fn learn(r: &Rules, net: &mut Net, avg: &mut Net, adam: &mut Adam, pool: &[Sample], rng: &mut Rng, steps: usize, threads: usize, lr: f32) -> f32 {
+pub fn learn(r: &Rules, net: &mut Net, avg: &mut Net, adam: &mut Adam, pool: &[Sample], rng: &mut Rng, steps: usize, threads: usize, lr: f32) -> f32 {
     let size = 1024;
     let picks: Vec<u32> = (0..steps * size).map(|_| rng.below(pool.len()) as u32).collect();
     let shared = RwLock::new(net);

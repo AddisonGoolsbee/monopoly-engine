@@ -9,7 +9,7 @@
 //! weights of the haggling net (`haggle.rs`), then the main ones, all little
 //! endian f32.
 
-use crate::features::{Active, Board, EXTRA, Features, INPUTS, OTHER, SCALARS, extras, LEFT, STAKE, group_facts, left, numbers, place, stakes};
+use crate::features::{Active, Board, EXTRA, Features, INPUTS, OTHER, SCALARS, extras, LEFT, STAKE, TOWN, group_facts, left, numbers, place, stakes};
 use crate::haggle::Haggler;
 use crate::rules::{GROUPS, Rules};
 use crate::rng::Rng;
@@ -40,6 +40,8 @@ pub struct Shape {
     pub deep: bool,
     pub shared: bool,
     pub left: bool,
+    /// Houses by color group, one cash number, no single deeds, houses or mortgages.
+    pub slim: bool,
 }
 
 /// Win odds for every player. One shared tower per player, which also sees the
@@ -253,6 +255,12 @@ impl Net {
         if !x.left {
             off(LEFT * H1..(LEFT + 2) * H1);
         }
+        if x.slim {
+            off(2 * H1..5 * H1);
+            off(crate::features::OWN * H1..crate::features::GROUP * H1);
+        } else {
+            off(TOWN * H1..INPUTS * H1);
+        }
         for k in x.width..32 {
             (0..INPUTS).for_each(|i| off(i * H1 + k..i * H1 + k + 1));
             (0..GH).for_each(|i| off(U + i * H1 + k..U + i * H1 + k + 1));
@@ -266,6 +274,9 @@ impl Net {
                 off(at..at + 1);
             }
         }
+        let fresh = Rng::new(seed ^ 0x77).next();
+        let mut rng = Rng::new(fresh);
+        net.w[TOWN * H1..INPUTS * H1].iter_mut().for_each(|w| *w = rng.normal() * 0.08);
         net.w.iter_mut().zip(&mask).for_each(|(w, m)| *w *= m);
         net.mask = mask;
         net.refresh();
@@ -565,10 +576,10 @@ impl Net {
         std::fs::File::open(path).and_then(|mut f| f.read_to_end(&mut b)).map_err(|e| format!("{path}: {e}"))?;
         let mut net = Net::new(0);
         let hag = 4 * net.haggler.w.len();
-        if b.len() == 24 + hag + 4 * (OLD - 2 * H1) && b[..8] == ((OLD - 2 * H1) as u64).to_le_bytes() {
+        if b.len() == 24 + hag + 4 * (OLD - (INPUTS - LEFT) * H1) && b[..8] == ((OLD - (INPUTS - LEFT) * H1) as u64).to_le_bytes() {
             let mut fresh = (PARAMS as u64).to_le_bytes().to_vec();
             fresh.extend(&b[8..24 + hag + 4 * LEFT * H1]);
-            fresh.extend(vec![0; 4 * 2 * H1]);
+            fresh.extend(vec![0; 4 * (INPUTS - LEFT) * H1]);
             fresh.extend(&b[24 + hag + 4 * LEFT * H1..]);
             fresh.extend(vec![0; 4 * (PARAMS - OLD)]);
             b = fresh;
