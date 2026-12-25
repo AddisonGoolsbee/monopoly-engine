@@ -129,7 +129,8 @@ impl<'a> Recorder<'a> {
             };
             self.add("jail", Some(p), format!("{who} goes to jail"), note, s).focus = vec![self.r.jail_space];
         } else if s.jail[p] > a.jail[p] {
-            let note = format!("No doubles. Next try is {} of {}.", s.jail[p], self.r.jail_turns);
+            let (next, last) = (s.jail[p], self.r.jail_turns);
+            let note = if next > last { "No doubles. Out next turn.".into() } else { format!("No doubles. Next try is {next} of {last}.") };
             self.add("jail", Some(p), format!("{who} stays in jail"), note, s).focus = vec![self.r.jail_space];
         } else if a.jail[p] > 0 && s.jail[p] == 0 {
             self.add("jail", Some(p), format!("{who} is out of jail"), String::new(), s).focus = vec![self.r.jail_space];

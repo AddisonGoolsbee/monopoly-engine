@@ -186,6 +186,9 @@ impl<'a> Game<'a> {
             self.s.next = p as u8;
             self.mark();
             self.r.variant.turn(self, p);
+            if self.s.over() || self.s.next != p as u8 {
+                return;
+            }
             self.trading(p);
             self.manage(p, true);
             if self.s.over() || self.s.next != p as u8 {
