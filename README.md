@@ -25,13 +25,13 @@ mono report models/example.bin                # what players do and how the game
 Edit `config.toml` (it's gitignored), then retrain. A net only knows the rules it was trained on, so **every rule change needs a retrain**. If you forget, it prints a note.
 
 ```
-mono train --from models/example.bin --minutes 3 --explore 0.005    # small change
-mono train --minutes 6                                              # from zero, for big ones
+mono train --from models/example.bin --total 60000 --explore 0.005    # small change
+mono train --total 240000                                             # from zero, for big ones
 mono watch
 mono report
 ```
 
-That writes `models/config.bin`, which `watch` and `report` use by default. Changing only `players` doesn't need a retrain, since training mixes 2, 3, 4 and 5 player tables.
+`--total` counts games, about 60,000 a minute on an M1 Pro. That writes `models/config.bin`, which `watch` and `report` use by default. Changing only `players` doesn't need a retrain, since training mixes 2, 3, 4 and 5 player tables.
 
 To see if a retrain mattered, `mono duel models/config.bin models/example.bin` puts one new player at a table of old ones.
 

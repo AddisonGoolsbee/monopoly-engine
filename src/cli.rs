@@ -175,7 +175,8 @@ fn run(c: Cli, rules: impl Fn(&str) -> Result<Rules, String>, own: impl Fn(&str)
             let net = Arc::new(train::train(&r, start, &o));
             let f = feel(&r, &net, SCORED, c.threads, 5);
             show(&f);
-            log(&format!("train {} {minutes} min", o.out), &f).map_err(|e| format!("runs/scores.tsv: {e}"))?;
+            let long = total.map_or(format!("{minutes} min"), |n| format!("{n} games"));
+            log(&format!("train {} {long}", o.out), &f).map_err(|e| format!("runs/scores.tsv: {e}"))?;
         }
         Cmd::Duel { a, b, games } => {
             let (p, e) = train::duel(&r, &brain(&r, &a)?, &brain(&r, &b)?, games, c.threads, c.seed);
