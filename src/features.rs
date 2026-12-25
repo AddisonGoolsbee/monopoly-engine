@@ -78,10 +78,14 @@ pub struct Board {
     all: Part,
 }
 
+/// The most spaces in one color group.
+pub const GROUP_MOST: usize = 4;
+pub type Dues = [f32; GROUP_MOST];
+
 /// Totals by player. Whole numbers, so swapping a group's old share for its new
 /// one never drifts. Two spare seats fill the vectors.
 #[derive(Clone, Copy, Default)]
-struct Part {
+pub struct Part {
     /// Expected rent from one roll, in `CENTS`.
     income: [i32; 8],
     deeds: [i32; 8],
@@ -92,6 +96,8 @@ struct Part {
 const CENTS: f32 = 65536.0;
 
 impl Part {
+    pub const NONE: Part = Part { income: [0; 8], deeds: [0; 8], raise: [0; 8], worth: [0; 8], free: 0 };
+
     fn swap(&mut self, old: &Part, new: &Part) {
         let f = |a: &mut [i32; 8], b: &[i32; 8], c: &[i32; 8]| *a = std::array::from_fn(|p| a[p] - b[p] + c[p]);
         f(&mut self.income, &old.income, &new.income);
@@ -126,6 +132,11 @@ impl Default for Board {
 impl Board {
     /// Catches up with `s`. Returns the groups that changed, one bit each.
     pub fn update(&mut self, r: &Rules, s: &State) -> u32 {
+        self.update_with(r, s, |g| Self::part(r, s, g))
+    }
+
+    /// `update` with somewhere else to get a group's totals and rents from.
+    pub fn update_with(&mut self, r: &Rules, s: &State, mut part: impl FnMut(usize) -> (Part, Dues)) -> u32 {
         let mort = s.mort.map(|x| x as u8);
         let mut spaces = changed(&self.owner, &s.owner) | changed(&self.level, &s.level) | changed(&self.mort, &mort);
         if spaces == 0 {
@@ -141,37 +152,41 @@ impl Board {
             }
         }
         for g in (0..r.groups.len()).filter(|g| groups >> g & 1 == 1) {
-            let new = self.part(r, s, g);
+            let (new, dues) = part(g);
+            for (&sp, due) in r.groups[g].iter().zip(dues) {
+                let o = s.owner[sp] as usize;
+                for at in [sp, sp + SPACES] {
+                    if at < LOOP {
+                        self.rent[at] = due;
+                        self.owns[at] = if o < MAXP { o as i32 } else { -1 };
+                    }
+                }
+            }
             self.all.swap(&self.parts[g], &new);
             self.parts[g] = new;
         }
         groups
     }
 
-    fn part(&mut self, r: &Rules, s: &State, g: usize) -> Part {
+    /// A group's totals, and the rent on each of its spaces.
+    pub fn part(r: &Rules, s: &State, g: usize) -> (Part, Dues) {
         let mut x = Part::default();
-        for &sp in &r.groups[g] {
+        let mut dues = [0.0; GROUP_MOST];
+        for (&sp, due) in r.groups[g].iter().zip(&mut dues) {
             let o = s.owner[sp] as usize;
-            let mut due = 0.0;
             if o < MAXP {
                 let b = &r.board[sp];
                 let level = s.level[sp] as i32;
-                due = s.rent_with(r, sp, 7, s.in_group(r, o, g)) as f32;
-                x.income[o] += (due * r.landing[sp] * CENTS) as i32;
+                *due = s.rent_with(r, sp, 7, s.in_group(r, o, g)) as f32;
+                x.income[o] += (*due * r.landing[sp] * CENTS) as i32;
                 x.deeds[o] += 1;
                 x.raise[o] += level * b.house / 2 + if s.mort[sp] { 0 } else { b.mortgage };
                 x.worth[o] += b.price + level * b.house;
             } else {
                 x.free += 1;
             }
-            for at in [sp, sp + SPACES] {
-                if at < LOOP {
-                    self.rent[at] = due;
-                    self.owns[at] = if o < MAXP { o as i32 } else { -1 };
-                }
-            }
         }
-        x
+        (x, dues)
     }
 }
 
