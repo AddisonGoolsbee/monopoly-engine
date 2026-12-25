@@ -1,3 +1,4 @@
+use crate::gpu;
 use crate::haggle::{ASKS, Said, TAKE, View, WALK};
 use crate::net::{Memory, Net};
 use crate::options::{Act, Opt};
@@ -66,20 +67,59 @@ thread_local! {
     static MEMORY: std::cell::RefCell<[Memory; 2]> = std::cell::RefCell::default();
 }
 
-/// Win odds for every seat, with any debt settled first.
-pub fn value(net: &Net, r: &Rules, s: &State) -> [f32; MAXP] {
-    let settled;
-    let s = if s.debt.amount > 0 || !s.over() && r.variant.ends(r, s).is_some() {
+/// `value` for a lot of positions that don't depend on each other. In a game
+/// that shares the GPU, they all go in one batch.
+pub fn values(net: &Net, r: &Rules, states: &[State]) -> Vec<[f32; MAXP]> {
+    values_of(net, r, states)
+}
+
+fn values_of<S: std::borrow::Borrow<State>>(net: &Net, r: &Rules, states: &[S]) -> Vec<[f32; MAXP]> {
+    if !gpu::on() {
+        return states.iter().map(|s| value(net, r, s.borrow())).collect();
+    }
+    let mut out = vec![[0.0; MAXP]; states.len()];
+    let mut ask = gpu::Ask::new(net);
+    for (i, s) in states.iter().enumerate() {
+        let s = s.borrow();
+        let t = settled(r, s);
+        let s = t.as_ref().unwrap_or(s);
+        if s.over() { out[i] = outcome(s) } else { ask.add(s, i, &mut out) }
+    }
+    ask.wait(&mut out);
+    out
+}
+
+/// `guess` for a lot of positions.
+pub fn guesses(net: &Net, r: &Rules, states: &[State]) -> Vec<[f32; MAXP]> {
+    let mine = values(net, r, states);
+    let Some((me, them)) = &net.rival else { return mine };
+    let mut v = values(them, r, states);
+    v.iter_mut().zip(mine).for_each(|(v, m)| v[*me] = m[*me]);
+    v
+}
+
+fn settled(r: &Rules, s: &State) -> Option<State> {
+    (s.debt.amount > 0 || !s.over() && r.variant.ends(r, s).is_some()).then(|| {
         let mut t = *s;
         t.settle(r);
         t.check_win(r);
-        settled = t;
-        &settled
-    } else {
-        s
-    };
+        t
+    })
+}
+
+/// Win odds for every seat, with any debt settled first.
+pub fn value(net: &Net, r: &Rules, s: &State) -> [f32; MAXP] {
+    let t = settled(r, s);
+    let s = t.as_ref().unwrap_or(s);
     if s.over() {
         return outcome(s);
+    }
+    if gpu::on() {
+        let mut out = [[0.0; MAXP]];
+        let mut ask = gpu::Ask::new(net);
+        ask.add(s, 0, &mut out);
+        ask.wait(&mut out);
+        return out[0];
     }
     MEMORY.with_borrow_mut(|m| {
         if !m[0].is_for(net, r) {
@@ -156,19 +196,41 @@ impl Agent {
                 // Best odds so far from building on each group.
                 let mut tops = [0.0f32; GROUPS];
                 let forced = self.habit.is_some_and(|h| h.always && opts.iter().any(|o| (h.is)(&o.act)));
+                // In training, look at small housekeeping moves only sometimes.
+                let skip: Vec<bool> = opts
+                    .iter()
+                    .map(|o| {
+                        let small = matches!(o.act, Act::Mortgage(_) | Act::Unmortgage(_) | Act::Sell { .. });
+                        small && !must && self.explore > 0.0 && self.rng.below(8) != 0 || self.habit.is_some_and(|h| if h.always { forced && !(h.is)(&o.act) } else { (h.is)(&o.act) })
+                    })
+                    .collect();
+                // On the GPU, ask about everything up front. It can't skip as
+                // much, but it only waits once.
+                let ahead: Option<Vec<[f32; MAXP]>> = gpu::on().then(|| {
+                    let look = || opts.iter().zip(&skip).filter(|x| !x.1).map(|x| x.0);
+                    let all: Vec<&State> = look().map(|o| &o.state).chain(look().filter_map(|o| o.risk.as_ref().map(|x| &x.1))).collect();
+                    let v = values_of(net, r, &all);
+                    let mut bad = v[look().count()..].iter();
+                    let mut good = v.iter();
+                    opts.iter()
+                        .zip(&skip)
+                        .map(|(o, skip)| {
+                            if *skip {
+                                return [0.0; MAXP];
+                            }
+                            let v = good.next().unwrap();
+                            o.risk.as_ref().map_or(*v, |x| {
+                                let b = bad.next().unwrap();
+                                std::array::from_fn(|i| v[i] + x.0 * (b[i] - v[i]))
+                            })
+                        })
+                        .collect()
+                });
                 for (i, o) in opts.iter().enumerate() {
-                    // In training, look at small housekeeping moves only sometimes.
-                    let small = matches!(o.act, Act::Mortgage(_) | Act::Unmortgage(_) | Act::Sell { .. });
-                    if matches!(o.act, Act::Build { group, .. } if tops[group] == f32::INFINITY) {
+                    if skip[i] || matches!(o.act, Act::Build { group, .. } if tops[group] == f32::INFINITY) {
                         continue;
                     }
-                    if small && !must && self.explore > 0.0 && self.rng.below(8) != 0 {
-                        continue;
-                    }
-                    if self.habit.is_some_and(|h| if h.always { forced && !(h.is)(&o.act) } else { (h.is)(&o.act) }) {
-                        continue;
-                    }
-                    let mut v = worth(net, r, o)[p];
+                    let mut v = ahead.as_ref().map_or_else(|| worth(net, r, o), |a| a[i])[p];
                     if let Act::Build { group, .. } = o.act {
                         tops[group] = tops[group].max(v);
                         // Past the best size, even bigger ones are rarely better.

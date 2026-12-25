@@ -1,4 +1,4 @@
-use crate::agent::{Agent, Brain, outcome, value};
+use crate::agent::{Agent, Brain, outcome, value, values};
 use crate::features::{Features, extract};
 use crate::game::Game;
 use crate::haggle::{ASKS, Haggler, Said, TAKE, WEIGHTS};
@@ -138,13 +138,14 @@ pub(crate) fn learn_from(r: &Rules, net: &Arc<Net>, agents: Vec<Agent>, learns: 
     // Haggling is graded on how the game went from there. Leaning a little on
     // later odds takes out some of the luck.
     let mut then = vec![last; trail.len() + 1];
+    let seen = values(net, r, &trail);
     for (at, s) in trail.into_iter().enumerate().rev() {
         then[at] = std::array::from_fn(|i| ahead[i] + o.patience * (then[at + 1][i] - ahead[i]));
         for i in 0..MAXP {
             y[i] = (1.0 - lambda) * ahead[i] + lambda * y[i];
         }
         let luck = &g.lucks[at];
-        ahead = fair(value(net, r, &s), luck);
+        ahead = fair(seen[at], luck);
         if rng.unit() < o.keep {
             samples.push(Sample { s, y: std::array::from_fn(|i| y[i] + luck[i]), only });
         }
@@ -394,4 +395,11 @@ impl Look {
             g / self.secs, self.loss / self.rounds, self.rolls / g, 100.0 * self.cut / g, self.offers / g, self.deals / g, 100.0 * self.asks.len() as f32 / self.opens.max(1.0), mean * 100.0, sd * 100.0
         );
     }
+}
+
+/// One training game, for timing. Returns its rolls and deals.
+pub fn sample_game(r: &Rules, net: &Arc<Net>, seed: u64) -> (u32, u32) {
+    let r = Rules { max_rolls: CUT, ..r.seat([2, 3, 4, 4, 5][seed as usize % 5]) };
+    let p = self_play(&r, net, &[], &Opts::default(), 0.8, 0.005, seed);
+    (p.rolls, p.deals)
 }

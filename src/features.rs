@@ -3,12 +3,12 @@ use crate::state::{MAXP, NONE, State};
 use crate::variant::Totals;
 
 pub const SCALARS: usize = 28;
-const POS: usize = SCALARS;
-const OWN: usize = POS + SPACES;
-const MORT: usize = OWN + SPACES;
-const LEVEL: usize = MORT + SPACES;
-const GROUP: usize = LEVEL + SPACES * 5;
-const PER_GROUP: usize = 7;
+pub(crate) const POS: usize = SCALARS;
+pub(crate) const OWN: usize = POS + SPACES;
+pub(crate) const MORT: usize = OWN + SPACES;
+pub(crate) const LEVEL: usize = MORT + SPACES;
+pub(crate) const GROUP: usize = LEVEL + SPACES * 5;
+pub(crate) const PER_GROUP: usize = 7;
 /// Room for a variant's own facts. Zero in a normal game.
 pub const OTHER: usize = GROUP + GROUPS * PER_GROUP;
 pub const EXTRA: usize = 10;

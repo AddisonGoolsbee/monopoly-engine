@@ -334,6 +334,42 @@ impl Net {
         m.seen[slot].1
     }
 
+    pub(crate) fn stamp(&self) -> u64 {
+        self.stamp
+    }
+
+    /// Rows of H1 weights for the GPU, with every row a deed or a group can turn
+    /// on added up ahead of time: numbers, places, deeds by state, groups by
+    /// count and state, then the second layer.
+    pub(crate) fn pack(&self, r: &Rules) -> Vec<f32> {
+        use crate::features::{GROUP, LEVEL, MORT, OWN, PER_GROUP, POS};
+        let mut out = self.w[..(POS + crate::rules::SPACES) * H1].to_vec();
+        let mut row = |at: &[usize]| out.extend((0..H1).map(|j| at.iter().map(|&a| self.w[a * H1 + j]).sum::<f32>()));
+        for sp in 0..crate::rules::SPACES {
+            for level in 0..6 {
+                let at: Vec<usize> = std::iter::once(OWN + sp).chain((0..level).map(|l| LEVEL + sp * 5 + l)).collect();
+                row(&at);
+            }
+            row(&[MORT + sp]);
+        }
+        for g in 0..GROUPS {
+            for mine in 1..=4 {
+                for how in 4..7 {
+                    let at = GROUP + g * PER_GROUP;
+                    row(&[at + mine - 1, at + how]);
+                }
+            }
+        }
+        let _ = r;
+        out.extend(&self.gap);
+        out.extend(&self.w[W2 + H1 * H2..]);
+        // The dense parts again, flipped, so a unit's weights sit together.
+        for block in [&self.w[..H1 * H1], &self.gap[..], &self.w[W2 + H1 * H2..B2]] {
+            out.extend((0..H1).flat_map(|j| (0..H1).map(move |k| block[k * H1 + j])));
+        }
+        out
+    }
+
     /// Call after changing weights, before `odds` or learning.
     pub fn refresh(&mut self) {
         let own = &self.w[W2..W2 + H1 * H2];

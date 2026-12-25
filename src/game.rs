@@ -1,4 +1,4 @@
-use crate::agent::{Agent, EDGE, Reply, guess, value};
+use crate::agent::{Agent, EDGE, Reply, guess, guesses, value};
 use crate::net::Net;
 use crate::options::{self, Act, Opt};
 use crate::rng::Rng;
@@ -529,16 +529,9 @@ impl<'a> Game<'a> {
         t.cash[p] -= r.board[sp].price;
         t.owner[sp] = p as u8;
         let Some(net) = self.agents[p].net() else { return false };
-        let alone = self.opts.iter().map(|o| guess(&net, r, &o.state)).max_by(|a, b| a[p].total_cmp(&b[p])).unwrap();
-        let mut best: Option<(f32, Deal)> = None;
-        for q in self.s.players().filter(|&q| q != p) {
-            let deal = Deal::EMPTY.send(sp, p, q);
-            if let Some((gain, pay)) = fee(&net, r, &t, &alone, &deal, p, q)
-                && best.as_ref().is_none_or(|b| gain > b.0)
-            {
-                best = Some((gain, deal.pay(q, p, pay)));
-            }
-        }
+        let menu: Vec<State> = self.opts.iter().map(|o| o.state).collect();
+        let alone = guesses(&net, r, &menu).into_iter().max_by(|a, b| a[p].total_cmp(&b[p])).unwrap();
+        let best = fee(&net, r, &t, &alone, sp, p);
         let Some((_, deal)) = best else { return false };
         let q = deal.to[sp] as usize;
         let after = deal.apply(r, &t).unwrap();

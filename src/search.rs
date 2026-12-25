@@ -9,7 +9,8 @@
 //! them. Odds add up to 100%, so that gain comes from whoever is left out, and
 //! a deal that includes everyone at the table can't have one.
 
-use crate::agent::{EDGE, guess};
+use crate::agent::{EDGE, guess, guesses};
+use crate::gpu;
 use crate::net::Net;
 use crate::rules::{Rules, SPACES, TradeItem};
 use crate::state::{Debt, MAXP, State};
@@ -75,14 +76,23 @@ struct Money {
 }
 
 impl Money {
-    fn new(net: &Net, r: &Rules, s: &State, before: &Odds) -> Self {
+    /// And everyone's odds right now.
+    fn new(net: &Net, r: &Rules, s: &State) -> (Self, Odds) {
         let mut m = Money { slope: [0.0003; MAXP], purse: s.cash.map(|c| c as f32) };
-        for p in s.players() {
-            let mut t = *s;
-            t.cash[p] += 100;
-            m.slope[p] = slope((guess(net, r, &t)[p] - before[p]) / 100.0);
+        let who: Vec<usize> = s.players().collect();
+        let ask: Vec<State> = std::iter::once(*s)
+            .chain(who.iter().map(|&p| {
+                let mut t = *s;
+                t.cash[p] += 100;
+                t
+            }))
+            .collect();
+        let v = guesses(net, r, &ask);
+        let before = v[0];
+        for (&p, v) in who.iter().zip(&v[1..]) {
+            m.slope[p] = slope((v[p] - before[p]) / 100.0);
         }
-        m
+        (m, before)
     }
 
     /// The gain between them, less whatever the winners can't pay the losers.
@@ -227,18 +237,23 @@ fn find(net: &Net, r: &Rules, s: &State, of: Owner, board: Board, last: Option<P
     if most < 2 {
         return page;
     }
-    let before = guess(net, r, s);
-    let money = Money::new(net, r, s, &before);
-    let plan = |deal: Deal| {
-        let who = deal.members();
-        odds_change(net, r, s, &before, &deal).map(|odds| Plan {
-            deal,
-            who,
-            score: money.score(who, &odds),
-            odds,
-            paid: [0.0; MAXP],
-            slope: money.slope,
-        })
+    let (money, before) = Money::new(net, r, s);
+    // Plans for all of these, in order, with None for ones that can't happen.
+    let plans = |deals: &[Deal]| -> Vec<Option<Plan>> {
+        let after: Vec<Option<State>> = deals.iter().map(|d| d.apply(r, s)).collect();
+        let real: Vec<State> = after.iter().flatten().copied().collect();
+        let mut v = guesses(net, r, &real).into_iter();
+        deals
+            .iter()
+            .zip(&after)
+            .map(|(&deal, t)| {
+                t.as_ref()?;
+                let v = v.next().unwrap();
+                let who = deal.members();
+                let odds = std::array::from_fn(|i| v[i] - before[i]);
+                Some(Plan { deal, who, score: money.score(who, &odds), odds, paid: [0.0; MAXP], slope: money.slope })
+            })
+            .collect()
     };
     let (known, age) = reusable(r, &page.board, last);
     // Where each known one is, by its first asset, who gets it and how many move.
@@ -251,12 +266,12 @@ fn find(net: &Net, r: &Rules, s: &State, of: Owner, board: Board, last: Option<P
         let (many, to, x) = slot(&p.deal);
         at[many][to][x] = i as u16;
     }
-    let mut small: Vec<Plan> = Vec::with_capacity(128);
+    let mut every: Vec<(Deal, Option<Plan>)> = Vec::with_capacity(128);
     let mut add = |deal: Deal| {
         let (many, to, x) = slot(&deal);
         match known.get(at[many][to][x] as usize).filter(|p| p.deal.same_assets(&deal)) {
-            Some(p) => small.push(Plan { score: money.score(p.who, &p.odds), slope: money.slope, ..p.clone() }),
-            None => small.extend(plan(deal)),
+            Some(p) => every.push((deal, Some(Plan { score: money.score(p.who, &p.odds), slope: money.slope, ..p.clone() }))),
+            None => every.push((deal, None)),
         }
     };
     let mut open = 0;
@@ -280,6 +295,9 @@ fn find(net: &Net, r: &Rules, s: &State, of: Owner, board: Board, last: Option<P
             }
         }
     }
+    let new: Vec<Deal> = every.iter().filter(|x| x.1.is_none()).map(|x| x.0).collect();
+    let mut new = plans(&new).into_iter();
+    let small: Vec<Plan> = every.into_iter().filter_map(|x| x.1.or_else(|| new.next().unwrap())).collect();
     let best = |v: &[Plan]| -> Vec<Plan> {
         let mut top: Vec<usize> = (0..v.len()).collect();
         top.sort_by(|&a, &b| v[b].score.total_cmp(&v[a].score));
@@ -306,7 +324,7 @@ fn find(net: &Net, r: &Rules, s: &State, of: Owner, board: Board, last: Option<P
         // Only the top few get used, so don't sort them all.
         let mut guesses = BinaryHeap::from(guesses);
         let mut tried: Vec<Deal> = vec![];
-        let mut grown: Vec<Plan> = vec![];
+        let mut from: Vec<f32> = vec![];
         while let Some((_, i, j)) = guesses.pop() {
             if tried.len() == effort.tries {
                 break;
@@ -316,8 +334,9 @@ fn find(net: &Net, r: &Rules, s: &State, of: Owner, board: Board, last: Option<P
                 continue;
             }
             tried.push(deal);
-            grown.extend(plan(deal).filter(|p| p.score > beam[i].score + WORTH_ADDING));
+            from.push(beam[i].score);
         }
+        let grown: Vec<Plan> = plans(&tried).into_iter().zip(from).filter_map(|(p, from)| p.filter(|p| p.score > from + WORTH_ADDING)).collect();
         if grown.is_empty() {
             break;
         }
@@ -327,15 +346,35 @@ fn find(net: &Net, r: &Rules, s: &State, of: Owner, board: Board, last: Option<P
     all.retain(|p| p.each() > EDGE);
     all.sort_by(|a, b| b.each().total_cmp(&a.each()));
     let mut count = [0; MAXP];
-    for mut p in all.into_iter().take(effort.priced) {
+    let first = |p: &Plan| {
+        let ask = Ask { net, r, s, me: seats(p.who).next().unwrap(), share: 0.5 };
+        let mut paid = p.paid;
+        step(&mut paid, &off(&ask, p.who, &p.odds), &p.slope, p.who);
+        (ask, paid)
+    };
+    all.truncate(effort.priced);
+    // On the GPU, price them all together, even ones there's no room for.
+    let mut ready = gpu::on().then(|| {
+        let (asks, all): (Vec<Ask>, Vec<Pricing>) = all
+            .iter()
+            .map(|p| {
+                let (ask, paid) = first(p);
+                let x = Pricing::new(&ask, &p.deal, p.who, paid, p.slope);
+                (ask, x)
+            })
+            .unzip();
+        prices(&asks, &before, all).into_iter()
+    });
+    for mut p in all {
+        let ready = ready.as_mut().map(|x| x.next().unwrap());
         if seats(p.who).all(|q| count[q] >= effort.each) {
             continue;
         }
-        let me = seats(p.who).next().unwrap();
-        let ask = Ask { net, r, s, me, share: 0.5 };
-        let mut paid = p.paid;
-        step(&mut paid, &off(&ask, p.who, &p.odds), &p.slope, p.who);
-        if let Some(x) = price(&ask, &before, &p.deal, p.who, paid, p.slope) {
+        let x = ready.unwrap_or_else(|| {
+            let (ask, paid) = first(&p);
+            price(&ask, &before, &p.deal, p.who, paid, p.slope)
+        });
+        if let Some(x) = x {
             (p.paid, p.slope, p.score) = (x.paid, x.slope, x.joint);
             seats(p.who).for_each(|q| count[q] += 1);
             page.good.push(p);
@@ -358,10 +397,14 @@ pub struct Ask<'a> {
 
 /// The best offer `me` can make out of `leads`, priced.
 pub fn best_offer(a: &Ask, leads: &[Plan]) -> Option<Deal> {
+    if leads.is_empty() {
+        return None;
+    }
     let before = guess(a.net, a.r, a.s);
-    leads
-        .iter()
-        .filter_map(|p| price(a, &before, &p.deal, p.who, p.paid, p.slope))
+    let asks: Vec<Ask> = leads.iter().map(|_| Ask { ..*a }).collect();
+    prices(&asks, &before, leads.iter().map(|p| Pricing::new(a, &p.deal, p.who, p.paid, p.slope)).collect())
+        .into_iter()
+        .flatten()
         .max_by(|a, b| a.gain.total_cmp(&b.gain))
         .map(|p| p.deal)
 }
@@ -404,50 +447,103 @@ fn step(paid: &mut Odds, off: &Odds, slope: &Odds, who: u8) {
 /// Finds the cash that splits a deal's gain the way `me` wants. Everyone has to
 /// come out ahead or it's no deal. `paid` is a first guess at what each player
 /// gets, and `slope` at what a dollar is worth to each.
-pub fn price(a: &Ask, before: &Odds, deal: &Deal, who: u8, mut paid: Odds, mut worth: Odds) -> Option<Priced> {
-    let Ask { net, r, s, me, .. } = *a;
-    let deal = deal.assets();
-    if !r.allows(TradeItem::Cash) {
-        let odds = odds_change(net, r, s, before, &deal)?;
-        let ok = seats(who).all(|p| odds[p] > EDGE);
-        return ok.then(|| Priced { gain: odds[me], deal, joint: joint(who, &odds), paid, slope: worth });
+pub fn price(a: &Ask, before: &Odds, deal: &Deal, who: u8, paid: Odds, worth: Odds) -> Option<Priced> {
+    let mut x = Pricing::new(a, deal, who, paid, worth);
+    while let Some(t) = x.next(a) {
+        x.take(a, before, &guess(a.net, a.r, &t));
     }
-    let mut purse = s.cash;
-    for x in bits(deal.moves).filter(|&x| x < SPACES && s.mort[x]) {
-        purse[deal.to[x] as usize] -= r.board[x].buyback() - r.board[x].mortgage;
+    x.best.map(|b| b.1)
+}
+
+/// `price` one question at a time, so many deals can be priced side by side.
+struct Pricing {
+    deal: Deal,
+    who: u8,
+    paid: Odds,
+    worth: Odds,
+    purse: [i32; MAXP],
+    tries: usize,
+    trying: Deal,
+    last: Option<(Odds, Odds)>,
+    best: Option<(f32, Priced)>,
+}
+
+impl Pricing {
+    fn new(a: &Ask, deal: &Deal, who: u8, paid: Odds, worth: Odds) -> Self {
+        let deal = deal.assets();
+        let mut purse = a.s.cash;
+        for x in bits(deal.moves).filter(|&x| x < SPACES && a.s.mort[x]) {
+            purse[deal.to[x] as usize] -= a.r.board[x].buyback() - a.r.board[x].mortgage;
+        }
+        Pricing { deal, who, paid, worth, purse, tries: 5, trying: deal, last: None, best: None }
     }
-    let mut last: Option<(Odds, Odds)> = None;
-    let mut best: Option<(f32, Priced)> = None;
+
+    /// The next position to ask about, if it isn't settled.
+    fn next(&mut self, a: &Ask) -> Option<State> {
+        if self.tries == 0 {
+            return None;
+        }
+        self.tries -= 1;
+        if a.r.allows(TradeItem::Cash) {
+            self.trying = cover(&self.deal, self.who, &self.paid, &self.purse);
+            // What was really paid, after running out of cash.
+            self.paid = self.trying.cash.map(|c| c as f32);
+            if self.last.is_some_and(|l| l.0 == self.paid) {
+                self.tries = 0;
+                return None;
+            }
+        }
+        let t = self.trying.apply(a.r, a.s);
+        if t.is_none() {
+            self.tries = 0;
+        }
+        t
+    }
+
     // Odds are close to linear in money, so each player's own slope lands on
     // the split in a few tries.
-    for _ in 0..5 {
-        let d = cover(&deal, who, &paid, &purse);
-        // What was really paid, after running out of cash.
-        paid = d.cash.map(|c| c as f32);
-        if last.is_some_and(|l| l.0 == paid) {
-            break;
+    fn take(&mut self, a: &Ask, before: &Odds, v: &Odds) {
+        let odds: Odds = std::array::from_fn(|i| v[i] - before[i]);
+        let (who, total) = (self.who, joint(self.who, &odds));
+        let fine = seats(who).all(|p| odds[p] > EDGE);
+        let priced = |worth: &Odds| Priced { gain: odds[a.me], deal: self.trying, joint: total, paid: self.paid, slope: *worth };
+        if !a.r.allows(TradeItem::Cash) {
+            self.tries = 0;
+            self.best = fine.then(|| (0.0, priced(&self.worth)));
+            return;
         }
-        let Some(odds) = odds_change(net, r, s, before, &d) else { break };
         let off = off(a, who, &odds);
         let worst = off.iter().fold(0.0f32, |a, b| a.max(b.abs()));
-        let total = joint(who, &odds);
-        if let Some((x0, off0)) = last {
+        if let Some((x0, off0)) = self.last {
             for i in seats(who) {
-                if (paid[i] - x0[i]).abs() > 1.0 {
-                    worth[i] = slope((off[i] - off0[i]) / (paid[i] - x0[i]));
+                if (self.paid[i] - x0[i]).abs() > 1.0 {
+                    self.worth[i] = slope((off[i] - off0[i]) / (self.paid[i] - x0[i]));
                 }
             }
         }
-        if seats(who).all(|p| odds[p] > EDGE) && best.as_ref().is_none_or(|b| worst < b.0) {
-            best = Some((worst, Priced { gain: odds[me], deal: d, joint: total, paid, slope: worth }));
+        if fine && self.best.as_ref().is_none_or(|b| worst < b.0) {
+            self.best = Some((worst, Priced { gain: odds[a.me], deal: self.trying, joint: total, paid: self.paid, slope: self.worth }));
         }
         if worst < 0.003 || total < EDGE {
-            break;
+            self.tries = 0;
+            return;
         }
-        last = Some((paid, off));
-        step(&mut paid, &off, &worth, who);
+        self.last = Some((self.paid, off));
+        step(&mut self.paid, &off, &self.worth, who);
     }
-    best.map(|b| b.1)
+}
+
+/// Prices all of these at once.
+fn prices(asks: &[Ask], before: &Odds, mut all: Vec<Pricing>) -> Vec<Option<Priced>> {
+    loop {
+        let (who, ask): (Vec<usize>, Vec<State>) = all.iter_mut().enumerate().filter_map(|(i, x)| x.next(&asks[i]).map(|t| (i, t))).unzip();
+        if who.is_empty() {
+            return all.into_iter().map(|x| x.best.map(|b| b.1)).collect();
+        }
+        for (&i, v) in who.iter().zip(guesses(asks[0].net, asks[0].r, &ask)) {
+            all[i].take(&asks[i], before, &v);
+        }
+    }
 }
 
 /// Turns the wanted payments into ones the players can cover, in steps of $5.
@@ -471,37 +567,74 @@ fn cover(deal: &Deal, who: u8, paid: &Odds, purse: &[i32; MAXP]) -> Deal {
     d
 }
 
-/// What `q` should pay `p` for the deed in `deal`, splitting the gain over
-/// `alone` evenly. Returns the smaller gain and the payment, or None if they
-/// can't both come out ahead.
-pub fn fee(net: &Net, r: &Rules, s: &State, alone: &Odds, deal: &Deal, p: usize, q: usize) -> Option<(f32, i32)> {
-    let (least, most) = ((-s.cash[p]).max(0), s.cash[q]);
-    let mut pay = r.board[deal.moves.trailing_zeros() as usize].price;
-    let mut best: Option<(f32, i32)> = None;
-    let mut last: Option<(i32, f32)> = None;
-    let mut slope = 0.0006;
-    for _ in 0..3 {
-        pay = (pay + 4) / 5 * 5;
-        if pay > most {
-            pay = most / 5 * 5;
-        }
-        if pay < least || last.is_some_and(|l| l.0 == pay) {
+/// What someone should pay `p` for the deed at `sp`, splitting the gain over
+/// `alone` evenly. Returns the best smaller gain and the deal, or None if they
+/// can't both come out ahead with anyone.
+pub fn fee(net: &Net, r: &Rules, s: &State, alone: &Odds, sp: usize, p: usize) -> Option<(f32, Deal)> {
+    struct Try {
+        q: usize,
+        deal: Deal,
+        pay: i32,
+        best: Option<(f32, i32)>,
+        last: Option<(i32, f32)>,
+        slope: f32,
+        tries: usize,
+    }
+    let least = (-s.cash[p]).max(0);
+    let mut all: Vec<Try> = s
+        .players()
+        .filter(|&q| q != p)
+        .map(|q| Try { q, deal: Deal::EMPTY.send(sp, p, q), pay: r.board[sp].price, best: None, last: None, slope: 0.0006, tries: 3 })
+        .collect();
+    loop {
+        let (who, ask): (Vec<usize>, Vec<State>) = all
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(i, x)| {
+                if x.tries == 0 {
+                    return None;
+                }
+                x.tries -= 1;
+                let most = s.cash[x.q];
+                x.pay = (x.pay + 4) / 5 * 5;
+                if x.pay > most {
+                    x.pay = most / 5 * 5;
+                }
+                let t = if x.pay < least || x.last.is_some_and(|l| l.0 == x.pay) { None } else { x.deal.pay(x.q, p, x.pay).apply(r, s) };
+                if t.is_none() {
+                    x.tries = 0;
+                }
+                t.map(|t| (i, t))
+            })
+            .unzip();
+        if who.is_empty() {
             break;
         }
-        let v = guess(net, r, &deal.pay(q, p, pay).apply(r, s)?);
-        let (mine, theirs) = (v[p] - alone[p], v[q] - alone[q]);
-        if mine + theirs < 2.0 * EDGE {
-            break;
+        for (&i, v) in who.iter().zip(guesses(net, r, &ask)) {
+            let x = &mut all[i];
+            let (mine, theirs) = (v[p] - alone[p], v[x.q] - alone[x.q]);
+            if mine + theirs < 2.0 * EDGE {
+                x.tries = 0;
+                continue;
+            }
+            let gap = theirs - mine;
+            if mine.min(theirs) > EDGE && x.best.is_none_or(|b| mine.min(theirs) > b.0) {
+                x.best = Some((mine.min(theirs), x.pay));
+            }
+            if let Some((at, g)) = x.last {
+                x.slope = ((g - gap) / (x.pay - at) as f32).clamp(0.0001, 0.006);
+            }
+            x.last = Some((x.pay, gap));
+            x.pay = (x.pay + (gap / x.slope) as i32).max(least);
         }
-        let gap = theirs - mine;
-        if mine.min(theirs) > EDGE && best.is_none_or(|b| mine.min(theirs) > b.0) {
-            best = Some((mine.min(theirs), pay));
+    }
+    let mut best: Option<(f32, Deal)> = None;
+    for x in &all {
+        if let Some((gain, pay)) = x.best
+            && best.as_ref().is_none_or(|b| gain > b.0)
+        {
+            best = Some((gain, x.deal.pay(x.q, p, pay)));
         }
-        if let Some((x, g)) = last {
-            slope = ((g - gap) / (pay - x) as f32).clamp(0.0001, 0.006);
-        }
-        last = Some((pay, gap));
-        pay = (pay + (gap / slope) as i32).max(least);
     }
     best
 }
