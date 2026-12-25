@@ -288,7 +288,8 @@ fn one(r: &Rules, net: &Arc<Net>, seed: u64) -> One {
         x.early = (s.players().count() > 1) as u8 as f64;
         x.back = odds.iter().any(|v| v[w] < 0.1) as u8 as f64;
         let open: Vec<_> = odds.iter().filter(|v| live(v)).collect();
-        x.path = MARKS.map(|m| open[(open.len() as f64 * m) as usize][w] as f64);
+        // Over before anyone rolled, so there's nothing along the way.
+        x.path = MARKS.map(|m| open.get((open.len() as f64 * m) as usize).map_or(1.0, |v| v[w] as f64));
     }
     One { f: x, offers, loose, won }
 }
